@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -81,6 +85,17 @@ def test_view_resource_via_http(proxy):
     assert result["contents"][0]["mimeType"] == MCP_APP_MIME
 
 
+def test_openai_endpoint_offers_no_view(proxy):
+    headers = {"authorization": "Bearer openai-secret", "content-type": "application/json"}
+    path = proxy.settings.openai_mcp_path
+    listed = json.loads(_call(proxy, "POST", path, headers=headers, body=_rpc("resources/list"))["body"])
+    uris = [r["uri"] for r in listed["result"]["resources"]]
+    assert SEARCH_VIEW_URI not in uris and "reliquary://taxonomy" in uris
+    read = json.loads(_call(proxy, "POST", path, headers=headers,
+                            body=_rpc("resources/read", {"uri": SEARCH_VIEW_URI}))["body"])
+    assert read["error"]["code"] == -32602
+
+
 # Static guards on the view itself (Review Focus: record text is never parsed
 # as HTML; nothing is loaded from outside the resource).
 
@@ -101,8 +116,36 @@ def test_view_speaks_the_protocol():
                    "ui/notifications/tool-input", "ui/notifications/host-context-changed",
                    "ui/notifications/size-changed", "tools/call"):
         assert method in VIEW_HTML, method
+    # McpUiInitializeRequest names the view appInfo (spec.types.ts), not clientInfo.
+    assert "appInfo:" in VIEW_HTML and "clientInfo" not in VIEW_HTML
 
 
 def test_view_calls_only_read_tools():
     called = set(re.findall(r"""callTool\(\s*["'](\w+)["']""", VIEW_HTML))
     assert called == VIEW_TOOLS
+
+
+# The view's behaviour, driven in a stub DOM by node (tests/ui/view_behaviour.js):
+# the handshake's fields and the async cases Codex's review reproduced.
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_view_behaviour():
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run(["node", str(root / "tests/ui/view_behaviour.js"), str(root / "app/ui/search.html")],
+                         capture_output=True, text=True, timeout=30, check=True).stdout
+    cases = {c.pop("case"): c for c in map(json.loads, out.splitlines())}
+    assert cases["initialize"]["params"] == {
+        "protocolVersion": "2026-01-26",
+        "appInfo": {"name": "reliquary-search", "version": "1"},
+        "appCapabilities": {"availableDisplayModes": ["inline"]},
+    }
+    # An older filter's answer arriving last does not replace the newer one.
+    assert cases["out_of_order_filter"] == {"shown": ["B-current"], "sub": "1 result · domain=beta"}
+    # A failed filtered search can still be cleared and shows no stale count.
+    assert cases["filter_error"] == {"cards": 0, "clearHidden": False, "sub": ""}
+    # A More page that answers after a filter is dropped.
+    assert cases["old_page_after_filter"] == {"shown": ["Filtered"], "moreDisabled": False}
+    assert cases["append"] == {"cards": 3, "moreHidden": True}
+    # A failed page keeps the cards and the More button to retry.
+    assert cases["append_error"] == {"cards": 2, "moreHidden": False}
+    assert cases["result_before_init"]["cards"] == 1

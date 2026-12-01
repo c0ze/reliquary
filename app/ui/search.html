@@ -195,8 +195,9 @@
     $("more").disabled = false;
     if (!result || result.isError) {
       setStatus(resultText(result), true);
-      if (!append) $("list").replaceChildren();
-      $("more").hidden = true;
+      if (!append) { $("list").replaceChildren(); $("sub").textContent = ""; cursor = null; }
+      $("more").hidden = !cursor;  // a failed page keeps its cursor, so More retries it
+      showFilter();  // a failed filtered search can still be cleared
       return;
     }
     const sc = result.structuredContent || {};
@@ -284,16 +285,20 @@
     return li;
   }
 
+  let generation = 0;  // a new (non-append) search makes every older answer stale
   async function search(next, append) {
     const clean = {};
     for (const [k, v] of Object.entries(next)) if (v !== undefined && v !== null && v !== "") clean[k] = v;
-    if (!append) { args = clean; setStatus("Searching…"); }
+    if (!append) { generation++; args = clean; setStatus("Searching…"); }
+    const mine = generation;
     $("more").disabled = true;
+    let result;
     try {
-      onResult(await callTool("reliquary_search", clean), !!append);
+      result = await callTool("reliquary_search", clean);
     } catch (e) {
-      onResult({ isError: true, content: [{ type: "text", text: (e && e.message) || "The search failed." }] }, !!append);
+      result = { isError: true, content: [{ type: "text", text: (e && e.message) || "The search failed." }] };
     }
+    if (mine === generation) onResult(result, !!append);
   }
 
   $("more").addEventListener("click", () => { if (cursor) search(Object.assign({}, args, { cursor }), true); });
@@ -302,8 +307,8 @@
   // ---- handshake ------------------------------------------------------------
   request("ui/initialize", {
     protocolVersion: PROTOCOL,
+    appInfo: { name: "reliquary-search", version: "1" },
     appCapabilities: { availableDisplayModes: ["inline"] },
-    clientInfo: { name: "reliquary-search", version: "1" },
   }).then((res) => {
     applyContext(res && res.hostContext);
     notify("ui/notifications/initialized", {});

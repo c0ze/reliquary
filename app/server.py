@@ -1051,7 +1051,9 @@ class ReliquaryChatProxy:
             await self.send_json(
                 send,
                 200,
-                self.mcp_success(request_id, {"resources": self.mcp_resources()}),
+                self.mcp_success(request_id, {"resources": [
+                    r for r in self.mcp_resources() if self._resource_on_endpoint(profile, r["uri"])
+                ]}),
                 extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
             )
             return
@@ -1059,7 +1061,8 @@ class ReliquaryChatProxy:
         if request_method == "resources/read":
             uri = str(params.get("uri") or "")
             # needs-review folds the whole retrieval-stats log: keep it off the loop.
-            contents = await asyncio.to_thread(self.read_resource, uri)
+            contents = (await asyncio.to_thread(self.read_resource, uri)
+                        if self._resource_on_endpoint(profile, uri) else None)
             if contents is None:
                 await self.send_json(send, 200, self.mcp_error(request_id, -32602, f"Unknown resource: {uri}"))
                 return
@@ -1284,6 +1287,12 @@ class ReliquaryChatProxy:
                         "mimeType": "application/json",
                     })
         return resources
+
+    @staticmethod
+    def _resource_on_endpoint(profile: EndpointProfile, uri: str) -> bool:
+        # The search view belongs to the Claude endpoint's reliquary_search; the
+        # lean OpenAI endpoint links no view, so it does not offer one either.
+        return uri != SEARCH_VIEW_URI or profile.name != "openai"
 
     def _search_view_contents(self) -> dict[str, Any]:
         if self._search_view_html is None:
