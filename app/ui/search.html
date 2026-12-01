@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reliquary search</title>
+<!--
+  MCP Apps view for reliquary_search (spec 2026-01-26). It is static: the
+  host's model calls the tool, the host hands this view the tool's input and
+  result, and the view draws structuredContent. Record text is only ever set
+  with textContent. It calls back reliquary_search and reliquary_fetch alone.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --rq-bg: var(--color-background-primary, #ffffff);
+    --rq-bg2: var(--color-background-secondary, #f5f4f0);
+    --rq-text: var(--color-text-primary, #1d1c1a);
+    --rq-text2: var(--color-text-secondary, #5e5b55);
+    --rq-text3: var(--color-text-tertiary, #8a867e);
+    --rq-border: var(--color-border-primary, #dedbd3);
+    --rq-border2: var(--color-border-secondary, #ebe8e1);
+    --rq-accent: var(--color-text-info, #8a5a12);
+    --rq-danger: var(--color-text-danger, #b3261e);
+    --rq-ring: var(--color-ring-primary, #8a5a12);
+    --rq-radius: var(--border-radius-md, 8px);
+    --rq-radius-sm: var(--border-radius-sm, 6px);
+    --rq-sans: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+    --rq-mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+    --rq-sm: var(--font-text-sm-size, 13px);
+    --rq-xs: var(--font-text-xs-size, 12px);
+    --rq-md: var(--font-text-md-size, 14px);
+  }
+  :root[data-theme="dark"] {
+    --rq-bg: var(--color-background-primary, #1f1e1c);
+    --rq-bg2: var(--color-background-secondary, #2a2926);
+    --rq-text: var(--color-text-primary, #ecebe7);
+    --rq-text2: var(--color-text-secondary, #b5b2aa);
+    --rq-text3: var(--color-text-tertiary, #8d8a82);
+    --rq-border: var(--color-border-primary, #3b3a36);
+    --rq-border2: var(--color-border-secondary, #33322f);
+    --rq-accent: var(--color-text-info, #e3b341);
+    --rq-danger: var(--color-text-danger, #f2867e);
+    --rq-ring: var(--color-ring-primary, #e3b341);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--rq-bg); color: var(--rq-text); font-family: var(--rq-sans); font-size: var(--rq-md); line-height: 1.45; }
+  main { padding: 12px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 10px; }
+  header h1 { font-size: var(--rq-md); font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+  .muted { color: var(--rq-text3); font-size: var(--rq-xs); }
+  .status { color: var(--rq-text2); font-size: var(--rq-sm); padding: 8px 0; }
+  .status.error { color: var(--rq-danger); white-space: pre-wrap; }
+  .status[hidden] { display: none; }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .card { border: 1px solid var(--rq-border); border-radius: var(--rq-radius); background: var(--rq-bg); padding: 10px 12px; }
+  .card.open { background: var(--rq-bg2); }
+  .top { display: flex; gap: 8px; align-items: baseline; }
+  .title { all: unset; cursor: pointer; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; border-radius: 3px; }
+  .title:hover { text-decoration: underline; }
+  .title:focus-visible, button:focus-visible { outline: 2px solid var(--rq-ring); outline-offset: 2px; }
+  .score { font-family: var(--rq-mono); font-size: var(--rq-xs); color: var(--rq-text3); white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+  .chip { font-size: var(--rq-xs); border: 1px solid var(--rq-border2); border-radius: 999px; padding: 1px 8px; color: var(--rq-text2); background: transparent; font-family: inherit; }
+  button.chip { cursor: pointer; }
+  button.chip:hover { border-color: var(--rq-accent); color: var(--rq-accent); }
+  .chip.synth { border-color: var(--rq-accent); color: var(--rq-accent); }
+  .body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--rq-text2); font-size: var(--rq-sm); margin: 0; }
+  .card:not(.open) .body { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+  .card img { display: block; max-width: 100%; max-height: 240px; border-radius: var(--rq-radius-sm); margin: 6px 0; border: 1px solid var(--rq-border2); }
+  .foot { display: flex; gap: 10px; margin-top: 6px; }
+  .link { all: unset; cursor: pointer; font-size: var(--rq-xs); color: var(--rq-accent); }
+  .link:hover { text-decoration: underline; }
+  .more { margin-top: 10px; font: inherit; font-size: var(--rq-sm); padding: 6px 12px; border-radius: var(--rq-radius-sm); border: 1px solid var(--rq-border); background: var(--rq-bg2); color: var(--rq-text); cursor: pointer; }
+  .more:disabled { opacity: .6; cursor: default; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="heading">Reliquary</h1><span class="muted" id="sub"></span><button class="chip" id="clear" type="button" hidden>clear filter ×</button></header>
+  <div class="status" id="status">Waiting for the search…</div>
+  <ol id="list"></ol>
+  <button class="more" id="more" type="button" hidden>More</button>
+</main>
+<script>
+(() => {
+  "use strict";
+  const PROTOCOL = "2026-01-26";
+  const $ = (id) => document.getElementById(id);
+  const host = window.parent;
+  let nextId = 1;
+  const pending = new Map();
+  let args = {};          // the arguments of the search shown now
+  let baseArgs = {};      // the model's own search, for "clear filter"
+  let cursor = null;
+
+  // ---- JSON-RPC over postMessage --------------------------------------------
+  function post(msg) { host.postMessage(Object.assign({ jsonrpc: "2.0" }, msg), "*"); }
+  function request(method, params) {
+    const id = nextId++;
+    post({ id, method, params });
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  }
+  function notify(method, params) { post({ method, params }); }
+  function callTool(name, toolArgs) { return request("tools/call", { name, arguments: toolArgs }); }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== host) return;
+    const msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.id !== undefined && !msg.method) {           // a response
+      const waiter = pending.get(msg.id);
+      if (!waiter) return;
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(msg.error); else waiter.resolve(msg.result);
+      return;
+    }
+    const p = msg.params || {};
+    switch (msg.method) {
+      case "ui/notifications/tool-input": onInput(p.arguments || {}); break;
+      case "ui/notifications/tool-result": onResult(p, false); break;
+      case "ui/notifications/tool-cancelled": setStatus("The search was cancelled.", true); break;
+      case "ui/notifications/host-context-changed": applyContext(p); break;
+      case "ui/resource-teardown":
+      case "ping": if (msg.id !== undefined) post({ id: msg.id, result: {} }); break;
+      default: if (msg.id !== undefined) post({ id: msg.id, error: { code: -32601, message: "Method not found" } });
+    }
+  });
+
+  // ---- host context: theme, variables, fonts --------------------------------
+  function applyContext(ctx) {
+    if (!ctx) return;
+    const root = document.documentElement;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      root.dataset.theme = ctx.theme;
+      root.style.colorScheme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.startsWith("--") && typeof v === "string") root.style.setProperty(k, v);
+      }
+    }
+    const fonts = ctx.styles && ctx.styles.css && ctx.styles.css.fonts;
+    if (typeof fonts === "string" && fonts) {
+      let tag = $("host-fonts");
+      if (!tag) { tag = document.createElement("style"); tag.id = "host-fonts"; document.head.appendChild(tag); }
+      tag.textContent = fonts;
+    }
+  }
+
+  // ---- size -----------------------------------------------------------------
+  let lastH = 0;
+  new ResizeObserver(() => {
+    const h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (h !== lastH) {
+      lastH = h;
+      notify("ui/notifications/size-changed", { width: document.documentElement.scrollWidth, height: h });
+    }
+  }).observe(document.documentElement);
+
+  // ---- rendering ------------------------------------------------------------
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function setStatus(text, isError) {
+    const s = $("status");
+    s.textContent = text || "";
+    s.hidden = !text;
+    s.classList.toggle("error", !!isError);
+  }
+  function resultText(result) {
+    const parts = (result && result.content) || [];
+    return parts.filter((c) => c && c.type === "text").map((c) => c.text).join("\n") || "The tool returned an error.";
+  }
+  function isHttp(url) { return typeof url === "string" && /^https?:\/\//i.test(url); }
+
+  function onInput(a) {
+    args = Object.assign({}, a);
+    baseArgs = Object.assign({}, a);
+    $("heading").textContent = a.query ? `“${a.query}”` : "Reliquary";
+    setStatus("Searching…");
+  }
+
+  function showFilter() {
+    const filtered = ["domain", "hall", "room", "topic"].some((k) => (args[k] || "") !== (baseArgs[k] || ""));
+    $("clear").hidden = !filtered;
+  }
+
+  function onResult(result, append) {
+    $("more").disabled = false;
+    if (!result || result.isError) {
+      setStatus(resultText(result), true);
+      if (!append) { $("list").replaceChildren(); $("sub").textContent = ""; cursor = null; }
+      $("more").hidden = !cursor;  // a failed page keeps its cursor, so More retries it
+      showFilter();  // a failed filtered search can still be cleared
+      return;
+    }
+    const sc = result.structuredContent || {};
+    const items = Array.isArray(sc.results) ? sc.results : [];
+    if (sc.query) $("heading").textContent = `“${sc.query}”`;
+    const list = $("list");
+    if (!append) list.replaceChildren();
+    for (const item of items) if (item && typeof item === "object") list.appendChild(card(item));
+    const shown = list.children.length;
+    const filters = sc.filters && typeof sc.filters === "object"
+      ? Object.entries(sc.filters).map(([k, v]) => `${k}=${v}`).join(", ") : "";
+    $("sub").textContent = `${shown} result${shown === 1 ? "" : "s"}${filters ? " · " + filters : ""}`;
+    setStatus(shown ? "" : "Nothing found.");
+    cursor = typeof sc.nextCursor === "string" && sc.nextCursor ? sc.nextCursor : null;
+    $("more").hidden = !cursor;
+    showFilter();
+  }
+
+  function card(item) {
+    const meta = (item.metadata && typeof item.metadata === "object") ? item.metadata : {};
+    const li = el("li", "card");
+    const top = el("div", "top");
+    const title = el("button", "title", item.title || "<untitled>");
+    title.type = "button";
+    title.setAttribute("aria-expanded", "false");
+    top.appendChild(title);
+    if (typeof item.score === "number") top.appendChild(el("span", "score", item.score.toFixed(3)));
+    li.appendChild(top);
+
+    const chips = el("div", "chips");
+    if (item.route === "synthesis") chips.appendChild(el("span", "chip synth", "synthesis"));
+    if (meta.domain) {
+      const d = el("button", "chip", meta.domain);
+      d.type = "button";
+      d.title = `Search again within ${meta.domain}`;
+      d.addEventListener("click", () => search(Object.assign({}, args, { domain: String(meta.domain), cursor: undefined })));
+      chips.appendChild(d);
+    }
+    for (const k of ["hall", "room", "topic", "kind"]) if (meta[k]) chips.appendChild(el("span", "chip", meta[k]));
+    if (chips.children.length) li.appendChild(chips);
+
+    if (meta.blob_ref && isHttp(item.url) && (!meta.mimetype || String(meta.mimetype).startsWith("image/"))) {
+      const img = el("img");
+      img.alt = item.title || "";
+      img.loading = "lazy";
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", () => img.remove());
+      img.src = item.url;
+      li.appendChild(img);
+    }
+
+    const body = el("p", "body", item.text || "");
+    li.appendChild(body);
+
+    if (isHttp(item.url) && !meta.blob_ref) {
+      const foot = el("div", "foot");
+      const open = el("button", "link", "open source");
+      open.type = "button";
+      open.addEventListener("click", () => request("ui/open-link", { url: item.url }).catch(() => {}));
+      foot.appendChild(open);
+      li.appendChild(foot);
+    }
+
+    let full = null;
+    title.addEventListener("click", async () => {
+      const opening = !li.classList.contains("open");
+      li.classList.toggle("open", opening);
+      title.setAttribute("aria-expanded", String(opening));
+      if (!opening || full !== null || !item.truncated) return;
+      const id = item.fetch_id || item.id;
+      if (!id) return;
+      body.textContent = (item.text || "") + "\n…";
+      try {
+        const r = await callTool("reliquary_fetch", { id: String(id) });
+        if (r && !r.isError && r.structuredContent && typeof r.structuredContent.text === "string") {
+          full = r.structuredContent.text;
+          body.textContent = full;
+        } else {
+          body.textContent = (item.text || "") + "\n\n" + resultText(r);
+        }
+      } catch (e) {
+        body.textContent = (item.text || "") + "\n\nCould not load the full text.";
+      }
+    });
+    return li;
+  }
+
+  let generation = 0;  // a new (non-append) search makes every older answer stale
+  async function search(next, append) {
+    const clean = {};
+    for (const [k, v] of Object.entries(next)) if (v !== undefined && v !== null && v !== "") clean[k] = v;
+    if (!append) { generation++; args = clean; setStatus("Searching…"); }
+    const mine = generation;
+    $("more").disabled = true;
+    let result;
+    try {
+      result = await callTool("reliquary_search", clean);
+    } catch (e) {
+      result = { isError: true, content: [{ type: "text", text: (e && e.message) || "The search failed." }] };
+    }
+    if (mine === generation) onResult(result, !!append);
+  }
+
+  $("more").addEventListener("click", () => { if (cursor) search(Object.assign({}, args, { cursor }), true); });
+  $("clear").addEventListener("click", () => search(Object.assign({}, baseArgs, { cursor: undefined })));
+
+  // ---- handshake ------------------------------------------------------------
+  request("ui/initialize", {
+    protocolVersion: PROTOCOL,
+    appInfo: { name: "reliquary-search", version: "1" },
+    appCapabilities: { availableDisplayModes: ["inline"] },
+  }).then((res) => {
+    applyContext(res && res.hostContext);
+    notify("ui/notifications/initialized", {});
+  }).catch(() => setStatus("This host could not start the view.", true));
+})();
+</script>
+</body>
+</html>

@@ -17,7 +17,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
@@ -71,7 +71,15 @@ MCP_PROTOCOL_VERSION = "2025-06-18"
 # older clients ignore the newer result fields). Unknown -> MCP_PROTOCOL_VERSION.
 SUPPORTED_MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MCP_SERVER_NAME = "reliquary"
-MCP_SERVER_VERSION = "0.5.2"
+MCP_SERVER_VERSION = "0.5.3"
+# MCP Apps (extension io.modelcontextprotocol/ui, spec 2026-01-26): the search
+# view hosts render for reliquary_search. Hosts without the extension ignore
+# the tools' _meta.ui and the ui:// resource.
+SEARCH_VIEW_URI = "ui://reliquary/search"
+MCP_APP_MIME = "text/html;profile=mcp-app"
+SEARCH_VIEW_PATH = Path(__file__).resolve().parent / "ui" / "search.html"
+# Claude tools the view calls back (read-only); every other tool is "model" only.
+SEARCH_VIEW_TOOLS = frozenset({"reliquary_search", "reliquary_fetch"})
 MCP_MAX_SESSIONS = 512
 MCP_SESSION_TTL = 3600.0  # seconds of idle time before an MCP session may be evicted
 MEMORY_COUNT_CACHE_TTL = 30.0  # seconds to cache the exact memory count for status polling
@@ -391,6 +399,7 @@ class ReliquaryChatProxy:
     def __init__(self, settings: ProxySettings, *, memory: Any = None, compiled_memory: Any = None) -> None:
         self.settings = settings
         self.config = load_config(settings.config_path)
+        self._search_view_html: str | None = None  # read once, at the first resources/read
         if memory is not None:
             self.memory = memory
         else:
@@ -1042,7 +1051,9 @@ class ReliquaryChatProxy:
             await self.send_json(
                 send,
                 200,
-                self.mcp_success(request_id, {"resources": self.mcp_resources()}),
+                self.mcp_success(request_id, {"resources": [
+                    r for r in self.mcp_resources() if self._resource_on_endpoint(profile, r["uri"])
+                ]}),
                 extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
             )
             return
@@ -1050,7 +1061,8 @@ class ReliquaryChatProxy:
         if request_method == "resources/read":
             uri = str(params.get("uri") or "")
             # needs-review folds the whole retrieval-stats log: keep it off the loop.
-            contents = await asyncio.to_thread(self.read_resource, uri)
+            contents = (await asyncio.to_thread(self.read_resource, uri)
+                        if self._resource_on_endpoint(profile, uri) else None)
             if contents is None:
                 await self.send_json(send, 200, self.mcp_error(request_id, -32602, f"Unknown resource: {uri}"))
                 return
@@ -1234,6 +1246,12 @@ class ReliquaryChatProxy:
             "description": "Taxonomy, kinds, and conventions to follow (soft guidance).",
             "mimeType": "text/markdown",
         })
+        resources.append({
+            "uri": SEARCH_VIEW_URI,
+            "name": "Search view",
+            "description": "Interactive card view of reliquary_search results (MCP Apps).",
+            "mimeType": MCP_APP_MIME,
+        })
         if self.pages is not None:
             resources.append({
                 "uri": "reliquary://recent",
@@ -1270,7 +1288,31 @@ class ReliquaryChatProxy:
                     })
         return resources
 
+    @staticmethod
+    def _resource_on_endpoint(profile: EndpointProfile, uri: str) -> bool:
+        # The search view belongs to the Claude endpoint's reliquary_search; the
+        # lean OpenAI endpoint links no view, so it does not offer one either.
+        return uri != SEARCH_VIEW_URI or profile.name != "openai"
+
+    def _search_view_contents(self) -> dict[str, Any]:
+        if self._search_view_html is None:
+            self._search_view_html = SEARCH_VIEW_PATH.read_text(encoding="utf-8")
+        ui: dict[str, Any] = {"prefersBorder": True}
+        # Search hits carry signed blob URLs on the public base; the sandbox
+        # loads images only from origins the resource declares.
+        parts = urlsplit(self.settings.public_base_url.strip())
+        if parts.scheme in ("http", "https") and parts.netloc:
+            ui["csp"] = {"resourceDomains": [f"{parts.scheme}://{parts.netloc}"]}
+        return {"contents": [{
+            "uri": SEARCH_VIEW_URI,
+            "mimeType": MCP_APP_MIME,
+            "text": self._search_view_html,
+            "_meta": {"ui": ui},
+        }]}
+
     def read_resource(self, uri: str) -> dict[str, Any] | None:
+        if uri == SEARCH_VIEW_URI:
+            return self._search_view_contents()
         if uri == "reliquary://schema":
             return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": self._read_schema_doc()}]}
         if uri == "reliquary://recent" and self.pages is not None:
@@ -1964,6 +2006,16 @@ class ReliquaryChatProxy:
                     }, "required": ["target_id"], "additionalProperties": False},
                 },
             ])
+        # MCP Apps: a tool without _meta.ui defaults to visibility
+        # ["model", "app"], so every tool the search view must not call (all
+        # writes among them) says "model" alone.
+        for tool in claude_tools:
+            if tool["name"] == "reliquary_search":
+                tool["_meta"] = {"ui": {"resourceUri": SEARCH_VIEW_URI, "visibility": ["model", "app"]}}
+            elif tool["name"] in SEARCH_VIEW_TOOLS:
+                tool["_meta"] = {"ui": {"visibility": ["model", "app"]}}
+            else:
+                tool["_meta"] = {"ui": {"visibility": ["model"]}}
         return claude_tools
 
     @staticmethod

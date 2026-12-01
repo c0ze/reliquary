@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search view harness</title>
+<!--
+  A stand-in MCP Apps host for app/ui/search.html: open this file in a browser.
+  It answers ui/initialize, sends tool-input and a canned tool-result, and
+  answers the view's tools/call with canned fetch/search results. Not served.
+-->
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; background: #eee; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  iframe { width: 100%; max-width: 720px; border: 1px solid #aaa; border-radius: 8px; background: #fff; display: block; }
+  pre { font-size: 11px; max-height: 200px; overflow: auto; background: #fff; padding: 6px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button data-scene="results">results</button>
+  <button data-scene="empty">empty</button>
+  <button data-scene="error">error</button>
+  <button id="theme">toggle theme</button>
+</div>
+<iframe id="view" src="../../app/ui/search.html" sandbox="allow-scripts allow-same-origin"></iframe>
+<pre id="log"></pre>
+<script>
+const frame = document.getElementById("view");
+const logEl = document.getElementById("log");
+let theme = "light";
+let scene = "results";
+const log = (dir, m) => { logEl.textContent = `${dir} ${JSON.stringify(m).slice(0, 220)}\n` + logEl.textContent; };
+const send = (m) => { log("→", m); frame.contentWindow.postMessage(Object.assign({ jsonrpc: "2.0" }, m), "*"); };
+
+const hit = (i, extra) => Object.assign({
+  id: `rec-${i}`, title: `Pagan rehearsal notes ${i}`, score: 0.9 - i * 0.05, route: "domain:pagan",
+  text: "Second riff of Kara Toprak, tuned down to B. ".repeat(4), truncated: false,
+  metadata: { domain: "pagan", hall: "studio", room: "rehearsal", topic: "riffs" },
+}, extra);
+
+function results(args) {
+  const q = args.query || "rehearsal";
+  if (args.cursor) return { structuredContent: { query: q, results: [hit(4), hit(5)], nextCursor: null }, content: [] };
+  if (args.domain && args.domain !== "pagan") return { structuredContent: { query: q, results: [], nextCursor: null, filters: { domain: args.domain } }, content: [] };
+  return {
+    content: [{ type: "text", text: "model text" }],
+    structuredContent: {
+      query: q, nextCursor: "3", filters: args.domain ? { domain: args.domain } : undefined,
+      results: [
+        hit(1, { route: "synthesis", title: "Pagan — the band's sound (synthesis)", truncated: true, fetch_id: "pagan-sound",
+                 text: "A compiled page. " + "Long body. ".repeat(60) }),
+        hit(2, { title: '<img src=x onerror="document.body.style.background=\'red\'"> <b>not bold</b>',
+                 text: "<script>alert(1)</scr" + "ipt> should show as text.",
+                 metadata: { domain: "7thshadow", room: "lore" } }),
+        hit(3, { title: "Band logo", url: new URL("../../app/assets/icon-128.png", location.href).href,
+                 metadata: { domain: "pagan", blob_ref: "ab".repeat(32), mimetype: "image/png", kind: "image" },
+                 text: "Caption: the dragon logo, 1997." }),
+        hit(6, { title: "Blog post", url: "https://blog.arda.tr/x", metadata: { domain: "life" } }),
+      ],
+    },
+  };
+}
+
+function reply(m) {
+  if (m.method === "ui/initialize") {
+    return send({ id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "harness", version: "1" },
+      hostCapabilities: { serverTools: {}, openLinks: {} },
+      hostContext: { theme, styles: { variables: theme === "dark" ? { "--color-background-primary": "#262624" } : {} } } } });
+  }
+  if (m.method === "ui/notifications/initialized") return start();
+  if (m.method === "tools/call") {
+    const { name, arguments: a } = m.params;
+    if (name === "reliquary_fetch") {
+      return setTimeout(() => send({ id: m.id, result: { content: [], structuredContent: { id: a.id, text: "FULL TEXT of " + a.id + ". " + "Every word. ".repeat(80) } } }), 300);
+    }
+    if (name === "reliquary_search") return setTimeout(() => send({ id: m.id, result: results(a) }), 300);
+    return send({ id: m.id, error: { code: -32601, message: "not allowed: " + name } });
+  }
+  if (m.method === "ui/open-link") return send({ id: m.id, result: {} });
+}
+
+function start() {
+  const args = { query: "pagan rehearsal", limit: 5 };
+  send({ method: "ui/notifications/tool-input", params: { arguments: args } });
+  if (scene === "results") send({ method: "ui/notifications/tool-result", params: results(args) });
+  if (scene === "empty") send({ method: "ui/notifications/tool-result", params: { content: [], structuredContent: { query: args.query, results: [], nextCursor: null } } });
+  if (scene === "error") send({ method: "ui/notifications/tool-result", params: { isError: true, content: [{ type: "text", text: "Rate limit exceeded; slow down and retry shortly." }], structuredContent: { error: "rate_limited" } } });
+}
+
+window.addEventListener("message", (e) => {
+  if (e.source !== frame.contentWindow) return;
+  const m = e.data; log("←", m);
+  if (m.method === "ui/notifications/size-changed") frame.style.height = m.params.height + "px";
+  reply(m);
+});
+document.querySelectorAll("[data-scene]").forEach((b) => b.onclick = () => { scene = b.dataset.scene; frame.src = frame.src; });
+document.getElementById("theme").onclick = () => {
+  theme = theme === "light" ? "dark" : "light";
+  send({ method: "ui/notifications/host-context-changed", params: { theme } });
+};
+</script>
+</body>
+</html>
