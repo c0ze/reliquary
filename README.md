@@ -129,6 +129,16 @@ ignored, so removing it would make the rename *less* enforced, not more.
 | `POST /claude/mcp` | Claude.ai Custom Connector | Bearer or OAuth | `reliquary_capabilities`, `reliquary_status`, `reliquary_search`, `reliquary_fetch`, `reliquary_add_memory`, `reliquary_update`, `reliquary_delete`, `reliquary_propose_update`, `reliquary_compile_page`, `reliquary_delete_page`, `reliquary_list_pages`, `reliquary_page_history`, `reliquary_list_domains`, `reliquary_add_image`, `reliquary_fetch_image`, `reliquary_delete_image`, `reliquary_create_image_upload`, `reliquary_commit_image_upload` |
 | `POST /openai/mcp` | ChatGPT / OpenAI-compatible | Bearer or OAuth | `capabilities`, `search`, `fetch`, `fetch_image`, `list_domains` (lean snippet shape); write tools `add_memory`, `update`, `delete`, `add_image`, `delete_image`, `propose_update`, and the image-upload flow — same write capability as the Claude endpoint, gated by token scope |
 
+**Search view (MCP Apps).** In hosts that support the MCP Apps extension
+(`io.modelcontextprotocol/ui`), `reliquary_search` on the Claude endpoint renders as
+an interactive card view (`ui://reliquary/search`, `app/ui/search.html`): open a hit's
+full text, filter by a domain chip, page with More. The view is static (no model
+call of its own) and read-only: it may call only `reliquary_search` and
+`reliquary_fetch`; every other tool is marked `visibility: ["model"]`. Images load
+from `RELIQUARY_PUBLIC_BASE_URL`'s origin, which the view's CSP declares. Other
+clients see the same text result as before. `tests/ui/harness.html` is a stand-in
+host for working on the view in a browser.
+
 **Binary blobs.** `reliquary_add_image` stores a file (base64) plus a searchable caption;
 it returns a `blob_id`, a `memory_id`, and a signed `url`. Find images later with
 `reliquary_search` on the caption or `reliquary_fetch_image` by `blob_id`; `reliquary_delete_image` removes

@@ -45,7 +45,8 @@ def test_resources_with_no_catalog(proxy):
 def test_resource_uris_all_reliquary_scheme(proxy):
     uris = [r["uri"] for r in proxy.mcp_resources()]
     assert uris, "expected resources"
-    offenders = [u for u in uris if not u.startswith("reliquary://")]
+    # The one MCP Apps view uses the ui:// scheme that extension reserves.
+    offenders = [u for u in uris if not u.startswith("reliquary://") and u != "ui://reliquary/search"]
     assert offenders == [], f"non-reliquary resource URIs: {offenders}"
 
 
