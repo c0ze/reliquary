@@ -75,15 +75,15 @@ Qdrant, Ollama, corpus, blob, compiled and OAuth state mounts. The image's
 `appuser` is uid 100 / gid 101 (pinned in the Dockerfile); the data mounts are
 owned by 100:101.
 
-The local image selected by
-`/home/arda/reliquary-deploy/docker-compose.override.yml` is
-`reliquary:openai-json-fix-20261003`. It includes the September audit fixes and
-the OpenAI search/fetch JSON response correction. A plain
-`docker compose up -d --no-deps app` from that directory includes the override.
-No registry release is implied by a local deployment. See
-[the audit record](docs/AUDIT-2026-09-06.md) and
-[the JSON fix verification](docs/OPENAI-JSON-FIX-2026-10-03.md) for evidence
-and rollback.
+Since 2026-12-01 the stack runs the published 0.5.3 image
+(`ghcr.io/c0ze/reliquary:sha-d0c4c14`, built from `main` d0c4c14: the MCP Apps
+search view), pinned by digest in that compose file; the compose file before it
+is `docker-compose.yml.pre-0.5.3` there. 0.5.3 changes no stored state, so
+rolling back is re-pinning 0.5.2's digest and recreating `app`. 0.5.2 (main
+6d88523) ran from 2026-11-11; the local-image override is retired. The token
+stores there are already migrated to hashed keys. Pre-0.5.2 state, blobs,
+compiled pages and a Qdrant snapshot are in
+`/home/arda/reliquary-deploy/backups/pre-0.5.2-20261111/`.
 
 Token-store compatibility boundary: 0.5.2 rewrites `oauth_tokens.json` and
 `oauth_refresh_tokens.json` in the state directory once, keying them by
