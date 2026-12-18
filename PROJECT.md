@@ -84,12 +84,17 @@ Qdrant, Ollama, corpus, blob, compiled and OAuth state mounts. The image's
 owned by 100:101.
 
 The tunnel (`~/.cloudflared/config.yml`) forwards every path of the hostname;
-the path allowlist is a Cloudflare WAF rule in the dashboard, which answers 403
-for anything else. On 2026-12-19 it let through `/claude/*`, `/openai/*`,
-`/uploads/*`, `/oauth/*`, `/.well-known/*` and `/healthz`, and blocked
-`/gemini/*` and `/blobs/*`: the Gemini endpoint and signed image links are
-reachable from outside only once the rule allows them. A push to `main`
-publishes the image to GHCR and Docker Hub (`docker-publish.yml`).
+the path allowlist is two Cloudflare custom rules on the `arda.tr` zone (the
+"Default account" in the dashboard, Security > Security rules). "Reliquary:
+allow only public MCP paths, block the rest" answers 403 for every other path
+of `reliquary.arda.tr`. "Reliquary MCP: skip challenges/security for public MCP
+paths" exempts the same paths from the zone's geo challenge (visitors outside
+TR/JP), Browser Integrity Check, Security Level and UA blocking, which
+server-to-server MCP clients cannot pass; the rate limit and managed rules
+still apply. Since 2026-12-19 both list `/claude/`, `/openai/`, `/gemini/`,
+`/oauth/`, `/.well-known/`, `/uploads/`, `/blobs/` and `/healthz`. A new public
+path needs both rules. A push to `main` publishes the image to GHCR and Docker
+Hub (`docker-publish.yml`).
 
 Since 2026-12-19 the stack runs 0.6.0 (`main` 8c67d14: the December audit
 fixes and the Gemini endpoint) as a locally built image,
