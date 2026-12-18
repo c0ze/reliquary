@@ -1,0 +1,91 @@
+"""Regression cases from the December 2026 HTTP/storage audit."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+CLAUDE = {"authorization": "Bearer claude-secret"}
+
+
+def _call(app, method, path, *, headers=None, body=b""):
+    """Drive the ASGI app directly and keep every message it sends."""
+    hdrs = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()]
+    scope = {"type": "http", "method": method, "path": path, "query_string": b"", "headers": hdrs}
+    parts = [body]
+
+    async def receive():
+        if parts:
+            return {"type": "http.request", "body": parts.pop(0), "more_body": False}
+        return {"type": "http.disconnect"}
+
+    messages: list[dict] = []
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    starts = [m for m in messages if m["type"] == "http.response.start"]
+    return {
+        "starts": len(starts),
+        "status": starts[0]["status"] if starts else None,
+        "headers": {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in starts[0]["headers"]} if starts else {},
+        "body": b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body"),
+    }
+
+
+# --- 1. a lone UTF-16 surrogate must not break a response ---------------------
+# JSON escapes such as "\ud83d" (a model truncating an emoji) decode to a lone
+# surrogate that strict UTF-8 cannot encode. The response must still be one
+# well-formed message, or the client retries a write that already committed.
+
+
+def test_surrogate_in_add_memory_title_answers_once_so_the_client_does_not_retry_the_write(proxy, fake_memory):
+    body = (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reliquary_add_memory",'
+            b'"arguments":{"text":"plain","title":"cut \\ud83d"}}}')
+    resp = _call(proxy, "POST", "/claude/mcp", headers=CLAUDE, body=body)
+    assert resp["starts"] == 1
+    assert resp["status"] == 200
+    message = json.loads(resp["body"])
+    assert message["id"] == 1 and "result" in message
+    assert not message["result"].get("isError")
+    assert len(fake_memory._store) == 1
+
+
+def test_surrogate_echoed_by_a_tool_error_answers_one_well_formed_response(proxy):
+    body = (b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reliquary_fetch",'
+            b'"arguments":{"id":"\\ud83d"}}}')
+    resp = _call(proxy, "POST", "/claude/mcp", headers=CLAUDE, body=body)
+    assert resp["starts"] == 1
+    assert resp["status"] == 200
+    assert json.loads(resp["body"])["id"] == 2
+
+
+def test_surrogate_client_name_on_unauthenticated_register_is_not_a_500(proxy):
+    # Reachable without credentials: a 500 here logs a traceback per request.
+    body = b'{"redirect_uris":["https://c.example/cb"],"client_name":"\\ud83d"}'
+    resp = _call(proxy, "POST", "/oauth/register", body=body)
+    assert resp["starts"] == 1
+    assert resp["status"] in (201, 400)
+    json.loads(resp["body"])
+
+
+def test_send_json_builds_the_body_before_the_start(monkeypatch):
+    # Any future encoding error must surface before a 200 start is on the wire,
+    # so the top-level handler can still send its single 500.
+    import server
+
+    def boom(data):
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "test")
+
+    monkeypatch.setattr(server, "json_dumps", boom)
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    with pytest.raises(UnicodeEncodeError):
+        asyncio.run(server.ReliquaryChatProxy.send_json(send, 200, {"a": 1}))
+    assert sent == []

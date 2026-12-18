@@ -85,7 +85,8 @@ def lean_update_args(arguments: dict[str, Any]) -> dict[str, Any]:
 def json_dumps(data: Any) -> bytes:
     # ensure_ascii=False keeps Japanese/Turkish corpus text compact and readable
     # in both the JSON body and the structuredContent the model consumes.
-    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+    # "replace": a lone surrogate becomes "?", valid for every JSON parser (some reject a lone \ud83d escape).
+    return json.dumps(data, ensure_ascii=False).encode("utf-8", "replace")
 
 
 def decode_headers(scope: dict[str, Any]) -> dict[str, str]:

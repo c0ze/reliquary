@@ -5124,8 +5124,9 @@ class ReliquaryChatProxy:
             httpx.Headers({"content-type": "application/json; charset=utf-8"}),
             extra_headers,
         )
+        body = json_dumps(data)  # before the start: an encoding error must not follow a sent start
         await send({"type": "http.response.start", "status": status, "headers": headers})
-        await send({"type": "http.response.body", "body": json_dumps(data), "more_body": False})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
 
     @staticmethod
     async def send_html(send, status: int, body: str) -> None:
