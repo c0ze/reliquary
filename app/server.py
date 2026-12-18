@@ -4066,15 +4066,15 @@ class ReliquaryChatProxy:
                 result = await asyncio.to_thread(self.memory.get, record_id)
         except Exception as exc:
             LOG.exception("Could not fetch live memory id=%s", record_id)
-            # Vector ids are UUIDs (or integers); the store rejects any other
-            # id, so that is a plain miss. A well-formed id that raised means
-            # the backend is down: say so rather than "not found".
+            # Vector ids are UUIDs; mem0 sends ids as strings and the store
+            # rejects any other id (all-digit ones included), so that is a
+            # plain miss. A UUID that raised means the backend is down: say so
+            # rather than "not found".
             import uuid
             try:
                 uuid.UUID(record_id)
             except ValueError:
-                if not record_id.isdigit():
-                    return None
+                return None
             raise MemoryBackendUnavailable(str(exc)) from exc
         if not isinstance(result, dict):
             return None

@@ -167,3 +167,46 @@ def test_propose_update_that_stores_nothing_is_an_error(make_proxy, endpoint, to
     assert result["isError"] is True
     assert result["structuredContent"]["error"] == "nothing_stored"
     assert "Filed correction" not in result["content"][0]["text"]
+
+
+# --- 3. a non-UUID id (digits included) is a miss, not an outage --------------
+
+class QdrantLikeMemory(FakeMemory):
+    """The Qdrant server rejects every point id that is not a UUID (mem0 sends
+    ids as strings, so "12345" too); ``down`` makes every lookup fail."""
+
+    down = False
+
+    def get(self, memory_id):
+        if self.down:
+            raise ConnectionError("qdrant unreachable")
+        try:
+            uuid.UUID(memory_id)
+        except ValueError:
+            raise RuntimeError(f"Unexpected Response: 400 (Bad Request) bad id {memory_id!r}") from None
+        return super().get(memory_id)
+
+
+@pytest.mark.parametrize("endpoint,tool,arguments", [
+    ("claude", "reliquary_fetch", {"id": "12345"}),
+    ("openai", "fetch", {"id": "12345"}),
+    ("claude", "reliquary_delete", {"id": "12345"}),
+    ("claude", "reliquary_update", {"id": "12345", "text": "x"}),
+    ("openai", "propose_update", {"target_id": "12345", "reason": "x"}),
+])
+def test_numeric_id_is_not_found_not_backend_unavailable(make_proxy, endpoint, tool, arguments):
+    # A model passing a result index ("12345") was told to "retry shortly".
+    proxy = make_proxy(memory=QdrantLikeMemory())
+    result = call(proxy, endpoint, tool, arguments)
+    assert result["isError"] is True
+    assert _payload(result)["error"] == "not_found"
+
+
+@pytest.mark.parametrize("endpoint,tool", [("claude", "reliquary_fetch"), ("openai", "fetch")])
+def test_uuid_lookup_that_raises_is_still_backend_unavailable(make_proxy, endpoint, tool):
+    memory = QdrantLikeMemory()
+    memory.down = True
+    proxy = make_proxy(memory=memory)
+    result = call(proxy, endpoint, tool, {"id": str(uuid.uuid4())})
+    assert result["isError"] is True
+    assert _payload(result)["error"] == "backend_unavailable"
