@@ -7,7 +7,7 @@
 <p align="center">
   <strong>A personal memory server for AIs.</strong><br>
   <a href="https://github.com/mem0ai/mem0">Mem0</a> + <a href="https://qdrant.tech">Qdrant</a>
-  behind the <strong>Model Context Protocol</strong> — so any Claude or ChatGPT
+  behind the <strong>Model Context Protocol</strong> — so any Claude, ChatGPT or Gemini
   session can search and store your long-term memories.
 </p>
 
@@ -23,10 +23,11 @@
   domain/hall/room/topic **routing** — or explicit `domain`/`hall`/`room`/`topic`
   filters — plus query-time reranking, recency bias, and duplicate suppression
   for sharper retrieval.
-- **Two MCP endpoints:** a full one for the Claude.ai connector, and a lean,
-  deep-research-shaped one for ChatGPT — both read+write, gated by token scope.
+- **Three MCP endpoints:** a full one for the Claude.ai connector, and lean,
+  deep-research-shaped ones for ChatGPT and Gemini — all read+write, gated by
+  token scope.
 - **OAuth 2.1 shim** (PKCE, dynamic client registration, revocable
-  resource-scoped tokens) so the Claude.ai Custom Connector can authenticate.
+  resource-scoped tokens) so the Claude.ai and Gemini connectors can authenticate.
 - **No GPU, no chat LLM** required for retrieval — just an embedding model and a
   vector store. Runs on a small CPU box.
 
@@ -128,6 +129,7 @@ ignored, so removing it would make the rename *less* enforced, not more.
 |----------|-----|------|-------|
 | `POST /claude/mcp` | Claude.ai Custom Connector | Bearer or OAuth | `reliquary_capabilities`, `reliquary_status`, `reliquary_search`, `reliquary_fetch`, `reliquary_add_memory`, `reliquary_update`, `reliquary_delete`, `reliquary_propose_update`, `reliquary_compile_page`, `reliquary_delete_page`, `reliquary_list_pages`, `reliquary_page_history`, `reliquary_list_domains`, `reliquary_add_image`, `reliquary_fetch_image`, `reliquary_delete_image`, `reliquary_create_image_upload`, `reliquary_commit_image_upload` |
 | `POST /openai/mcp` | ChatGPT / OpenAI-compatible | Bearer or OAuth | `capabilities`, `search`, `fetch`, `fetch_image`, `list_domains` (lean snippet shape); write tools `add_memory`, `update`, `delete`, `add_image`, `delete_image`, `propose_update`, and the image-upload flow — same write capability as the Claude endpoint, gated by token scope |
+| `POST /gemini/mcp` | Gemini (Connected Apps, custom MCP app) | OAuth or Bearer | the same lean tools as `/openai/mcp`; every result also carries its data as JSON text (Gemini ignores `structuredContent`), no `outputSchema`, and the initialize result includes server `instructions` |
 
 **Search view (MCP Apps).** In hosts that support the MCP Apps extension
 (`io.modelcontextprotocol/ui`), `reliquary_search` on the Claude endpoint renders as
@@ -212,6 +214,22 @@ Add an MCP server at `https://your-host/openai/mcp` with **API key** auth
 valid token is always required, and a write-scoped token gets the same write
 tools as the Claude endpoint.
 
+### Connecting Gemini
+
+In [gemini.google.com](https://gemini.google.com) open **Settings > Connected
+Apps > Add a custom app** and enter `https://your-host/gemini/mcp`. Gemini
+registers itself (dynamic client registration) and opens Reliquary's consent
+page, where you paste your `RELIQUARY_CLAUDE_MCP_TOKEN`. If registration is
+disabled (`RELIQUARY_OAUTH_ALLOW_REGISTRATION=false`), open **Advanced
+features** and enter your `RELIQUARY_OAUTH_CLIENT_ID` value as the client id (no
+secret). Google keeps the first refresh token it receives, so Reliquary does
+not rotate refresh tokens issued to Google's redirect hosts.
+
+At the time of writing Google limits custom apps to signed-in users aged 18+ in
+the US, on a personal Google account with Gemini Apps activity (History) on,
+using Gemini in English, and they are added from the web app. Gemini asks you to
+confirm before it calls a write tool.
+
 ## Configuration
 
 Behaviour is driven by env vars (see [.env.example](.env.example)) and a Mem0
@@ -221,6 +239,7 @@ config file (see [config.example.yaml](config.example.yaml)). Highlights:
 |----------|---------|
 | `RELIQUARY_CLAUDE_MCP_TOKEN` | bearer for `/claude/mcp` (required for write + OAuth) |
 | `RELIQUARY_OPENAI_MCP_TOKEN` | bearer for `/openai/mcp` (OAuth also works; required for any access, write-capable by scope) |
+| `RELIQUARY_GEMINI_MCP_TOKEN` | optional bearer for `/gemini/mcp` (Gemini itself connects with OAuth) |
 | `RELIQUARY_OAUTH_CLIENT_ID` / `RELIQUARY_OAUTH_ALLOW_REGISTRATION` | lock the OAuth shim to one known client |
 | `RELIQUARY_STATE_DIR` | dir that persists OAuth tokens + MCP sessions across restarts; Docker Compose defaults it to `/data/state` (override the host side with `STATE_HOST_DIR`) — set explicitly only when running outside Docker |
 | `RELIQUARY_OAUTH_ACCESS_TOKEN_TTL` / `RELIQUARY_OAUTH_REFRESH_TOKEN_TTL` | access-token lifetime (default 5 days) / refresh-token lifetime (default `0` = non-expiring) |
@@ -239,7 +258,7 @@ config file (see [config.example.yaml](config.example.yaml)). Highlights:
 
 - **Default-closed.** Every endpoint requires a valid token; there is no
   anonymous access. Write vs read is decided by the token's scope, identically
-  for the Claude and OpenAI endpoints. A scope is a space-separated word set.
+  for the Claude, OpenAI and Gemini endpoints. A scope is a space-separated word set.
   An OAuth grant is read-only when its scope contains a read word (`read`,
   `readonly`, `read_only`, `search`) and no `write`, so `read offline_access`
   is read-only; anything else (`write`, no scope, `mcp`, or only unrecognised
@@ -254,7 +273,10 @@ config file (see [config.example.yaml](config.example.yaml)). Highlights:
   keeps its own `RELIQUARY_BLOB_MAX_BYTES` limit.
 - **OAuth tokens are derived & revocable.** The connector gets a short-lived,
   resource-scoped access token (default 5 days) plus a **rotating refresh token**
-  (non-expiring by default, with reuse detection) so it renews silently. The Docker
+  (non-expiring by default, with reuse detection) so it renews silently. Grants
+  to Google's redirect hosts (`oauth-redirect*.googleusercontent.com`, Gemini)
+  keep one non-rotating refresh token instead, as Google requires, and so have
+  no reuse detection. The Docker
   Compose stack persists tokens across restarts by default (see `STATE_HOST_DIR`);
   outside Docker, set `RELIQUARY_STATE_DIR` yourself — without it, a restart signs
   connectors out. Revoking a *refresh* token via `/oauth/revoke` drops the whole
@@ -271,7 +293,7 @@ config file (see [config.example.yaml](config.example.yaml)). Highlights:
   *server*; an embedded on-disk store is auto-detected and serialized (it is not
   read-thread-safe).
 - Publish only behind TLS, and prefer narrowing your reverse proxy to the
-  `/claude/*`, `/openai/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
+  `/claude/*`, `/openai/*`, `/gemini/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
   paths. (`/uploads/*` requires the same write bearer as the MCP endpoint that
   minted the slot — anonymous uploads are rejected with `401` before any bytes are
   read; the one-time slot id is also unguessable and short-lived.)

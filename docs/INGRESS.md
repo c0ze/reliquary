@@ -12,6 +12,7 @@ Only these paths should be reachable from untrusted networks:
 |---|---|
 | `/claude/*` | Claude MCP endpoint (bearer-protected) |
 | `/openai/*` | ChatGPT / OpenAI MCP endpoint (bearer-protected) |
+| `/gemini/*` | Gemini MCP endpoint (bearer-protected) |
 | `/uploads/*` | Raw binary upload slots for `create_image_upload`. Requires the same write bearer as the MCP endpoint that minted the slot (anonymous uploads → `401` before any bytes are read); the one-time `upl_` id is also unguessable and short-lived. |
 | `/oauth/*` | OAuth 2.1 token exchange |
 | `/.well-known/*` | OAuth discovery metadata |
@@ -40,6 +41,7 @@ reliquary.example.com {
     @allowed path \
         /claude/* \
         /openai/* \
+        /gemini/* \
         /uploads/* \
         /oauth/* \
         /.well-known/* \
@@ -78,7 +80,7 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     # Allowed public paths
-    location ~ ^/(claude|openai|uploads|oauth)/ {
+    location ~ ^/(claude|openai|gemini|uploads|oauth)/ {
         proxy_pass http://127.0.0.1:8787;
     }
 
@@ -119,6 +121,8 @@ their own; if you add one inside a location, repeat all three there.
       (Prometheus scrape job points at the internal address, not the public one).
 - [ ] `RELIQUARY_OPENAI_MCP_TOKEN` is set to a strong random secret, distinct from
       the Claude token (one leak must not grant both).
+- [ ] If you set `RELIQUARY_GEMINI_MCP_TOKEN` (optional; Gemini connects with
+      OAuth), it is a strong random secret distinct from the other two.
 
 ## Environment variables for operational features
 

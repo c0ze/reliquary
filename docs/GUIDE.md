@@ -39,9 +39,9 @@ AI assistants can query and append to over MCP:
 - **Taxonomy routing** — optional `domain / hall / room / topic` metadata lets a
   query that mentions a known area (e.g. "infra", "pagan") get routed to a
   narrower pool *before* falling back to global search, which sharpens results.
-- **Two MCP endpoints** — a full one shaped for the **Claude.ai** connector, and
-  a lean, deep-research-shaped one for **ChatGPT** — both read+write, gated by
-  token scope.
+- **Three MCP endpoints** — a full one shaped for the **Claude.ai** connector,
+  and lean, deep-research-shaped ones for **ChatGPT** and **Gemini** — all
+  read+write, gated by token scope.
 - **OAuth 2.1 shim** — PKCE + dynamic client registration + revocable,
   resource-scoped tokens, so the Claude.ai Custom Connector can authenticate.
 - **No GPU, no chat LLM required** for retrieval — just an embedding model and a
@@ -61,7 +61,8 @@ AI assistants can query and append to over MCP:
                  ┌────────────────────────────────────────────┐
    Claude.ai ───▶│  reliquary app  (ASGI / uvicorn)           │
    ChatGPT   ───▶│   • /claude/mcp   (full, read+write)       │
-   curl      ───▶│   • /openai/mcp   (lean, read+write)       │
+   Gemini    ───▶│   • /openai/mcp   (lean, read+write)       │
+   curl      ───▶│   • /gemini/mcp   (lean, read+write)       │
                  │   • OAuth 2.1 shim, /healthz, /status       │
                  │   • brand assets: /favicon.ico, /icon*.png  │
                  └───────────────┬───────────────┬────────────┘
@@ -102,6 +103,7 @@ spelling as given, so records and pages stored by older versions under
 |------|--------|------|---------|
 | `/claude/mcp` | POST | Bearer or OAuth | Full MCP: `reliquary_status`, `reliquary_search`, `reliquary_fetch`, `reliquary_add_memory`, `reliquary_delete`, image/blob tools |
 | `/openai/mcp` | POST | Bearer or OAuth | Lean MCP: `search`, `fetch`, + write/image tools — same write capability as Claude, gated by token scope |
+| `/gemini/mcp` | POST | OAuth or Bearer | The same lean MCP for Gemini; results also carry their data as JSON text, plus server `instructions` (see the README's "Connecting Gemini") |
 | `/uploads/{upload_id}` | POST | Same MCP bearer (write) | Raw binary upload endpoint returned by `reliquary_create_image_upload`; finalize with `reliquary_commit_image_upload` |
 | `/healthz` | GET | none | Liveness check |
 | `/status` | GET | Claude bearer | Config + taxonomy introspection |
@@ -229,13 +231,14 @@ file** (`config.yaml`). Run `python app/server.py --help` for every flag.
 |----------|---------|---------|
 | `RELIQUARY_CLAUDE_MCP_TOKEN` | — | Bearer for `/claude/mcp` (required for write + OAuth) |
 | `RELIQUARY_OPENAI_MCP_TOKEN` | — | Bearer for `/openai/mcp` (OAuth also works; required for any access, write-capable by scope) |
+| `RELIQUARY_GEMINI_MCP_TOKEN` | — | Optional bearer for `/gemini/mcp` (Gemini connects with OAuth) |
 | `RELIQUARY_OAUTH_CLIENT_ID` | — | Pin the OAuth client id; only this id is accepted |
 | `RELIQUARY_OAUTH_ALLOW_REGISTRATION` | `true` | Allow `POST /oauth/register` (DCR). Disable after the connector registers once |
 | `RELIQUARY_OAUTH_VERBATIM_TOKEN` | `false` | Return the master bearer verbatim instead of a derived, revocable token. A read-only grant (`scope=read`) still gets a derived read token, since the master bearer always grants write |
 | `RELIQUARY_DATASET_PATH` | — | Curated JSONL (or dir) enabling taxonomy routing + `fetch` bootstrap docs |
 | `RELIQUARY_EMBEDDER_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY` / `_DIMS` | — | Synthesize an embedder block without editing `config.yaml` |
 | `RELIQUARY_NATIVE_HYBRID` | `auto` | `auto`/`on`/`off` — detect/assume/disable mem0's server-side BM25 hybrid; see [Native hybrid search](#native-hybrid-search) |
-| `RELIQUARY_CLAUDE_MCP_PATH` / `RELIQUARY_OPENAI_MCP_PATH` | `/claude/mcp` / `/openai/mcp` | Override endpoint paths |
+| `RELIQUARY_CLAUDE_MCP_PATH` / `RELIQUARY_OPENAI_MCP_PATH` / `RELIQUARY_GEMINI_MCP_PATH` | `/claude/mcp` / `/openai/mcp` / `/gemini/mcp` | Override endpoint paths |
 | `RELIQUARY_USER_ID` | `default` | Mem0 user_id for retrieval and writes; `app/ingest.py` reads it too, so imports land where the server looks |
 | `RELIQUARY_STATIC_TOKENS` | — | Extra named bearers with their own scope: `label:scope:token` entries separated by `;`, scope `read` or `write` (anything but `read` grants write) |
 | `RELIQUARY_IMAGE_URL_INGEST` | `true` | Let `add_image` fetch a `source_url` server-side (public addresses only). Set `false` for no outbound requests on a caller's behalf; a blank value also means false |
@@ -625,7 +628,7 @@ cloudflared tunnel run reliquary
 
 Then point both connectors at `https://mem0.example.com/claude/mcp` and
 `…/openai/mcp`. Narrow the tunnel to the needed paths if you like
-(`/claude/*`, `/openai/*`, `/oauth/*`, `/.well-known/*`, `/healthz`).
+(`/claude/*`, `/openai/*`, `/gemini/*`, `/oauth/*`, `/.well-known/*`, `/healthz`).
 
 ### Caddy / Traefik (own domain + server)
 
@@ -865,7 +868,7 @@ sequence: `/.well-known/*` → `/oauth/register` → `/oauth/authorize` →
 
 - **Default-closed.** Every endpoint requires a valid token; there is no
   anonymous access. Write vs read is decided by token scope, identically for the
-  Claude and OpenAI endpoints.
+  Claude, OpenAI and Gemini endpoints.
 - **Use distinct tokens** for the Claude and OpenAI endpoints so one leak doesn't
   grant both.
 - **Request size limits.** `/oauth/*` bodies are capped at 64 KiB; MCP, `/v1/*`
@@ -900,7 +903,7 @@ sequence: `/.well-known/*` → `/oauth/register` → `/oauth/authorize` →
   at startup; their clients get `404` and initialise a new session, as after
   the idle timeout.
 - **Publish only behind TLS**, and prefer narrowing your proxy to the
-  `/claude/*`, `/openai/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
+  `/claude/*`, `/openai/*`, `/gemini/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
   paths. (`/uploads/*` requires the same write bearer as the MCP endpoint that
   minted the slot.)
 - **Don't commit secrets or your corpus.** `.env`, `.env.*` (except
