@@ -25,6 +25,10 @@ SYSTEM_METADATA_KEYS = frozenset({
     "import_record_id", "import_content_hash",       # ingest
     "source_group",                                  # every write path
     "upload_id",                                     # commit_image_upload
+    # Mem0 entity keys: in metadata they set the record's scope (update keeps the
+    # stored owner only when user_id is absent), and get/search promote them out
+    # of the payload. The owner travels only as the user_id argument.
+    "user_id", "agent_id", "run_id", "actor_id", "role",
 })
 # kind values the server assigns through dedicated tools.
 RESERVED_KINDS = frozenset({"image", "synthesis", "correction", "live_chat_turn"})

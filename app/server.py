@@ -1060,7 +1060,7 @@ class ReliquaryChatProxy:
             await self.send_json(
                 send,
                 200,
-                self.mcp_success(request_id, {"ok": True}),
+                self.mcp_success(request_id, {}),
                 extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
             )
             return
@@ -2601,7 +2601,7 @@ class ReliquaryChatProxy:
                 is_error=True,
             )
         user_id = str(arguments.get("user_id") or self.settings.user_id)
-        infer = bool(arguments.get("infer", False))
+        infer = arguments.get("infer") is True  # only a JSON true; "false" must not infer
         metadata = arguments.get("metadata") or {}
         if not isinstance(metadata, dict):
             return self.mcp_tool_result(
@@ -2622,6 +2622,13 @@ class ReliquaryChatProxy:
         result = await self.add_memory(text, user_id=user_id, metadata=metadata, infer=infer)
         new_ids = added_memory_ids(result)
         await self._fan_out_staleness(new_ids, metadata)
+        if not new_ids:
+            hint = " Inference extracted no fact; retry with `infer` false to store the text verbatim." if infer else ""
+            return self.mcp_tool_result(
+                text=f"Nothing was stored for user_id={user_id}.{hint}",
+                structured={"error": "nothing_stored", "user_id": user_id, "infer": infer},
+                is_error=True,
+            )
         if len(new_ids) == 1:
             id_note = f" (id={new_ids[0]})"
         elif new_ids:
@@ -2946,6 +2953,11 @@ class ReliquaryChatProxy:
         # so there is no staleness fan-out (unlike handle_add_memory_tool).
         result = await self.add_memory(text, user_id=user_id, metadata=metadata, infer=False)
         new_ids = added_memory_ids(result)
+        if not new_ids:
+            return self.mcp_tool_result(
+                text=f"Nothing was stored; no correction was filed for {target_id}.",
+                structured={"error": "nothing_stored", "target_id": target_id},
+                is_error=True)
         # Expose the full ids list (mirrors add_memory) so an empty result is
         # distinguishable from a stored id rather than an ambiguous null.
         return self.mcp_tool_result(
@@ -3611,7 +3623,8 @@ class ReliquaryChatProxy:
             try:
                 async with self.image_client.stream(
                     "GET", original_url.copy_with(host=address), follow_redirects=False,
-                    headers={"Host": original_url.netloc.decode("ascii")},
+                    # identity: a decoder would inflate a whole chunk before the cap below counts it.
+                    headers={"Host": original_url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                     extensions={"sni_hostname": original_url.raw_host.decode("ascii")},
                 ) as resp:
                     if resp.is_redirect:
@@ -3627,9 +3640,14 @@ class ReliquaryChatProxy:
                         return self.mcp_tool_result(
                             text=f"Fetch failed with HTTP {resp.status_code}.",
                             structured={"error": "fetch_failed", "status": resp.status_code}, is_error=True)
+                    encoding = resp.headers.get("content-encoding", "").strip().lower()
+                    if encoding not in ("", "identity"):
+                        return self.mcp_tool_result(
+                            text=f"Refusing a compressed response (Content-Encoding: {trim_text(encoding, 40)}).",
+                            structured={"error": "fetch_failed"}, is_error=True)
                     chunks: list[bytes] = []
                     total = 0
-                    async for chunk in resp.aiter_bytes():
+                    async for chunk in resp.aiter_raw():
                         total += len(chunk)
                         if max_bytes and total > max_bytes:
                             return self.mcp_tool_result(
@@ -3794,7 +3812,11 @@ class ReliquaryChatProxy:
         size = len(data)
         structured: dict[str, Any] = {"blob_id": blob_id, "url": url, "mimetype": mimetype, "size": size}
         image: tuple[str, str] | None = None
-        if size <= INLINE_IMAGE_MAX_BYTES:
+        if mimetype not in _INLINE_SAFE_MIMETYPES:
+            # Page revisions (markdown) and other non-images: hosts reject image
+            # blocks of other media types, failing the whole turn.
+            note = " This blob is not an inline image; download via the signed URL."
+        elif size <= INLINE_IMAGE_MAX_BYTES:
             encoded = base64.b64encode(data).decode("ascii")
             structured["image_base64"] = encoded
             image = (encoded, mimetype)
@@ -4096,15 +4118,15 @@ class ReliquaryChatProxy:
                 result = await asyncio.to_thread(self.memory.get, record_id)
         except Exception as exc:
             LOG.exception("Could not fetch live memory id=%s", record_id)
-            # Vector ids are UUIDs (or integers); the store rejects any other
-            # id, so that is a plain miss. A well-formed id that raised means
-            # the backend is down: say so rather than "not found".
+            # Vector ids are UUIDs; mem0 sends ids as strings and the store
+            # rejects any other id (all-digit ones included), so that is a
+            # plain miss. A UUID that raised means the backend is down: say so
+            # rather than "not found".
             import uuid
             try:
                 uuid.UUID(record_id)
             except ValueError:
-                if not record_id.isdigit():
-                    return None
+                return None
             raise MemoryBackendUnavailable(str(exc)) from exc
         if not isinstance(result, dict):
             return None
@@ -5166,8 +5188,9 @@ class ReliquaryChatProxy:
             httpx.Headers({"content-type": "application/json; charset=utf-8"}),
             extra_headers,
         )
+        body = json_dumps(data)  # before the start: an encoding error must not follow a sent start
         await send({"type": "http.response.start", "status": status, "headers": headers})
-        await send({"type": "http.response.body", "body": json_dumps(data), "more_body": False})
+        await send({"type": "http.response.body", "body": body, "more_body": False})
 
     @staticmethod
     async def send_html(send, status: int, body: str) -> None:

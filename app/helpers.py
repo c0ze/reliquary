@@ -85,7 +85,8 @@ def lean_update_args(arguments: dict[str, Any]) -> dict[str, Any]:
 def json_dumps(data: Any) -> bytes:
     # ensure_ascii=False keeps Japanese/Turkish corpus text compact and readable
     # in both the JSON body and the structuredContent the model consumes.
-    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+    # "replace": a lone surrogate becomes "?", valid for every JSON parser (some reject a lone \ud83d escape).
+    return json.dumps(data, ensure_ascii=False).encode("utf-8", "replace")
 
 
 def decode_headers(scope: dict[str, Any]) -> dict[str, str]:
@@ -288,7 +289,8 @@ def response_headers_from_httpx(
     upstream_headers: "httpx.Headers",
     extra: dict[str, str] | None = None,
 ) -> list[tuple[bytes, bytes]]:
-    excluded = {"content-length", "transfer-encoding", "connection", "keep-alive"}
+    # content-encoding: httpx hands back decoded bytes, so the upstream label would be false.
+    excluded = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive"}
     headers: list[tuple[bytes, bytes]] = []
     for key, value in upstream_headers.multi_items():
         if key.lower() in excluded:

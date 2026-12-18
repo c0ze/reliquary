@@ -14,6 +14,7 @@ Only these paths should be reachable from untrusted networks:
 | `/openai/*` | ChatGPT / OpenAI MCP endpoint (bearer-protected) |
 | `/gemini/*` | Gemini MCP endpoint (bearer-protected) |
 | `/uploads/*` | Raw binary upload slots for `create_image_upload`. Requires the same write bearer as the MCP endpoint that minted the slot (anonymous uploads → `401` before any bytes are read); the one-time `upl_` id is also unguessable and short-lived. |
+| `/blobs/*` | Signed blob downloads (`GET`): the image links `fetch_image` and `add_image` hand out, and the images in the search view. Every request needs a valid signature or the Claude bearer; unsigned requests get `403`. Optional: keep it blocked and these links work only inside the trusted network (search-view images then fail silently). |
 | `/oauth/*` | OAuth 2.1 token exchange |
 | `/.well-known/*` | OAuth discovery metadata |
 | `/healthz` | Liveness probe (unauthenticated, read-only) |
@@ -31,7 +32,6 @@ bearer-protected. Scrape or access them only from within a trusted network
 | `/status` | Leaks config details (user IDs, upstream URLs, catalog domains) |
 | `/reliquary/search` | Raw vector-store debug search |
 | `/metrics` | Prometheus endpoint — scrape internally, not from the internet |
-| `/blobs/*` | Signed blob downloads — bearer/signature protected but no public need |
 | `/v1/*` | Upstream LLM passthrough — internal only |
 
 ## Caddy
@@ -43,6 +43,7 @@ reliquary.example.com {
         /openai/* \
         /gemini/* \
         /uploads/* \
+        /blobs/* \
         /oauth/* \
         /.well-known/* \
         /healthz \
@@ -80,7 +81,7 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 
     # Allowed public paths
-    location ~ ^/(claude|openai|gemini|uploads|oauth)/ {
+    location ~ ^/(claude|openai|gemini|uploads|blobs|oauth)/ {
         proxy_pass http://127.0.0.1:8787;
     }
 
@@ -100,7 +101,7 @@ server {
         proxy_pass http://127.0.0.1:8787;
     }
 
-    # Everything else — including /status, /metrics, /blobs, /v1
+    # Everything else — including /status, /metrics, /v1
     location / {
         return 404;
     }
@@ -109,6 +110,9 @@ server {
 
 `proxy_set_header` directives are inherited only by locations that set none of
 their own; if you add one inside a location, repeat all three there.
+
+To keep `/blobs/*` private, drop it from the Caddy matcher or the nginx
+location; signed blob links then work only inside the trusted network.
 
 ## Hardening checklist
 
