@@ -38,8 +38,8 @@ remote upload and blob links. Never commit secrets or corpus data.
 ## Validation
 
 ```sh
-uv run --frozen --with pytest==9.2.0 python -m pytest -q
-uv run --frozen python -m compileall -q app
+uv run --python 3.12 --frozen --with pytest==9.2.0 python -m pytest -q
+uv run --python 3.12 --frozen python -m compileall -q app
 git diff --check
 uv lock --check
 uvx pip-audit -r requirements.lock --no-deps --disable-pip
