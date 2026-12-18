@@ -1,0 +1,113 @@
+"""Regression cases from the December 2026 audit: MCP write and read tools.
+
+Caller metadata must never carry Mem0's ownership/scoping keys (one in an
+update orphans or re-homes the record), add_memory must not claim a write that
+stored nothing, a numeric id is a miss rather than a backend outage, and
+fetch_image must attach an image content block only for real inline images.
+"""
+
+import asyncio
+import base64
+import json
+import uuid
+
+import httpx
+import pytest
+
+from conftest import FakeMemory
+from metadata_policy import clean_caller_metadata
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"december-audit"
+# mem0 keeps the stored owner on update only `if "user_id" not in new_metadata`
+# (likewise agent_id/run_id/role), and promotes all five out of the payload.
+ENTITY_KEYS = ("user_id", "agent_id", "run_id", "actor_id", "role")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _profile(proxy, endpoint):
+    return proxy.endpoint_profiles[getattr(proxy.settings, f"{endpoint}_mcp_path")]
+
+
+def call(proxy, endpoint, name, arguments, *, can_write=True):
+    return run(proxy.call_mcp_tool(_profile(proxy, endpoint), name, arguments, can_write=can_write))
+
+
+def _payload(result):
+    return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+
+class RecordingMemory(FakeMemory):
+    """FakeMemory that remembers what each write handed to the backend."""
+
+    def __init__(self, *, add_results=None):
+        super().__init__()
+        self.writes: list[tuple[str, dict, bool]] = []
+        self.add_results = add_results  # None: store normally; a list: return {"results": it}
+
+    def add(self, text, *, user_id=None, metadata=None, infer=False, **kw):
+        self.writes.append(("add", dict(metadata or {}), infer))
+        if self.add_results is not None:
+            return {"results": self.add_results}
+        return super().add(text, user_id=user_id, metadata=metadata, infer=infer, **kw)
+
+    def update(self, memory_id, data, metadata=None):
+        self.writes.append(("update", dict(metadata or {}), False))
+        return super().update(memory_id, data, metadata=metadata)
+
+
+# --- 1. caller metadata cannot carry Mem0 entity keys --------------------------
+
+def _forged_entities():
+    return {"user_id": None, "agent_id": "someone", "run_id": "r1", "actor_id": "eve", "role": "assistant"}
+
+
+def test_clean_caller_metadata_drops_mem0_entity_keys():
+    # Any of these in the metadata handed to mem0 changes who owns the record.
+    cleaned = clean_caller_metadata({**_forged_entities(), "mood": "ok"})
+    assert cleaned == {"mood": "ok"}
+
+
+def _uploaded_slot(proxy):
+    slot = proxy.handle_create_image_upload_tool({}, profile=_profile(proxy, "claude"))["structuredContent"]
+
+    async def post():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=proxy), base_url="http://test") as client:
+            response = await client.post(slot["upload_url"], content=PNG,
+                                         headers={"authorization": "Bearer claude-secret"})
+            assert response.status_code == 201, response.text
+    run(post())
+    return slot
+
+
+def test_no_write_path_hands_caller_entity_keys_to_the_backend(make_proxy):
+    # mem0 treats user_id/agent_id/run_id in metadata as the record's scope:
+    # {"user_id": null} on update orphans the record, another value re-homes it.
+    memory = RecordingMemory()
+    proxy = make_proxy(memory=memory)
+    forged = {**_forged_entities(), "mood": "ok"}
+    added = call(proxy, "claude", "reliquary_add_memory", {"text": "plain note", "metadata": forged})
+    mid = added["structuredContent"]["ids"][0]
+    assert not call(proxy, "claude", "reliquary_update",
+                    {"id": mid, "text": "plain note v2", "metadata": forged})["isError"]
+    assert not call(proxy, "claude", "reliquary_add_image",
+                    {"image_base64": base64.b64encode(PNG).decode(), "caption": "photo",
+                     "metadata": forged})["isError"]
+    slot = _uploaded_slot(proxy)
+    committed = call(proxy, "claude", "reliquary_commit_image_upload",
+                     {"upload_id": slot["upload_id"], "caption": "door", "metadata": forged})
+    assert not committed["isError"], committed["content"][0]["text"]
+    assert not call(proxy, "claude", "reliquary_propose_update",
+                    {"target_id": mid, "reason": "typo", "metadata": forged})["isError"]
+    assert {kind for kind, _meta, _infer in memory.writes} == {"add", "update"}
+    assert len(memory.writes) == 5
+    for kind, metadata, _infer in memory.writes:
+        assert not set(ENTITY_KEYS) & set(metadata), (kind, metadata)
+        if kind != "add" or metadata.get("kind") != "correction":
+            assert metadata["mood"] == "ok"
+    # Still owned by the default user: the default search finds the update.
+    hits = call(proxy, "claude", "reliquary_search", {"query": "plain note"})["structuredContent"]["results"]
+    assert mid in [hit["id"] for hit in hits]
