@@ -69,9 +69,9 @@ LOG = logging.getLogger("reliquary")
 MCP_PROTOCOL_VERSION = "2025-06-18"
 # Versions an initialize request may negotiate (same JSON-over-POST surface;
 # older clients ignore the newer result fields). Unknown -> MCP_PROTOCOL_VERSION.
-SUPPORTED_MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+SUPPORTED_MCP_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MCP_SERVER_NAME = "reliquary"
-MCP_SERVER_VERSION = "0.5.3"
+MCP_SERVER_VERSION = "0.6.0"
 # MCP Apps (extension io.modelcontextprotocol/ui, spec 2026-01-26): the search
 # view hosts render for reliquary_search. Hosts without the extension ignore
 # the tools' _meta.ui and the ui:// resource.
@@ -80,6 +80,17 @@ MCP_APP_MIME = "text/html;profile=mcp-app"
 SEARCH_VIEW_PATH = Path(__file__).resolve().parent / "ui" / "search.html"
 # Claude tools the view calls back (read-only); every other tool is "model" only.
 SEARCH_VIEW_TOOLS = frozenset({"reliquary_search", "reliquary_fetch"})
+# Server instructions in the Gemini endpoint's initialize result (Gemini warns
+# when a custom MCP app has none). Claude and OpenAI results carry none.
+GEMINI_INSTRUCTIONS = (
+    "Reliquary is the user's personal long-term memory: notes, decisions, past conversations and images, "
+    "organised by domain, hall, room and topic. Call `search` when the user asks about something they may "
+    "have recorded or told an assistant before, or asks you to recall or look something up in their notes. "
+    "Results are short snippets with an id: call `fetch` with that id for the full text. Call `add_memory` "
+    "only when the user asks you to remember something, or states a durable fact or decision worth recalling "
+    "later; do not store transient chatter. Imported records are read-only: file a correction with "
+    "`propose_update` instead of editing them. `capabilities` describes the rules and the taxonomy."
+)
 MCP_MAX_SESSIONS = 512
 MCP_SESSION_TTL = 3600.0  # seconds of idle time before an MCP session may be evicted
 MEMORY_COUNT_CACHE_TTL = 30.0  # seconds to cache the exact memory count for status polling
@@ -325,6 +336,11 @@ class EndpointProfile:
     token: str | None
     allow_write: bool
 
+    @property
+    def lean(self) -> bool:
+        """OpenAI and Gemini get the lean, unprefixed tool surface; Claude the full one."""
+        return self.name in ("openai", "gemini")
+
 
 @dataclass
 class ProxySettings:
@@ -343,8 +359,10 @@ class ProxySettings:
     system_instruction: str = ""
     claude_mcp_path: str = "/claude/mcp"
     openai_mcp_path: str = "/openai/mcp"
+    gemini_mcp_path: str = "/gemini/mcp"
     claude_token: str | None = None
     openai_token: str | None = None
+    gemini_token: str | None = None
     mcp_allowed_origins: tuple[str, ...] = ()
     dataset_path: str | None = None
     oauth_client_id: str | None = None
@@ -385,7 +403,7 @@ class PendingUpload:
     blob_id: str | None = None
     mimetype: str | None = None
     size: int | None = None
-    # Endpoint that minted the slot ("claude"/"openai"). A slot can only be
+    # Endpoint that minted the slot ("claude"/"openai"/"gemini"). A slot can only be
     # finalized through the same endpoint it was created on.
     profile: str | None = None
     # Every user a commit attempt wrote (or may have written) a caption under,
@@ -477,7 +495,7 @@ class ReliquaryChatProxy:
             session_store = JsonFileStore(os.path.join(settings.state_dir, "mcp_sessions.json"))
         self.mcp_sessions = MCPSessionStore(max_size=MCP_MAX_SESSIONS, ttl=MCP_SESSION_TTL, session_store=session_store)
 
-        # Both endpoints are symmetric: a valid token (master/static/OAuth) is
+        # All endpoints are symmetric: a valid token (master/static/OAuth) is
         # required for any access, and its scope decides read vs write. There is
         # no anonymous access - no token means no connection.
         self.endpoint_profiles = {
@@ -491,6 +509,12 @@ class ReliquaryChatProxy:
                 name="openai",
                 path=settings.openai_mcp_path,
                 token=settings.openai_token,
+                allow_write=True,
+            ),
+            settings.gemini_mcp_path: EndpointProfile(
+                name="gemini",
+                path=settings.gemini_mcp_path,
+                token=settings.gemini_token,
                 allow_write=True,
             ),
         }
@@ -839,8 +863,10 @@ class ReliquaryChatProxy:
                 "search_mode": "hybrid" if self._native_hybrid else "dense+lexical-fallback",
                 "claude_mcp_path": self.settings.claude_mcp_path,
                 "openai_mcp_path": self.settings.openai_mcp_path,
+                "gemini_mcp_path": self.settings.gemini_mcp_path,
                 "claude_auth_enabled": bool(self.settings.claude_token),
                 "openai_auth_enabled": bool(self.settings.openai_token),
+                "gemini_auth_enabled": bool(self.settings.gemini_token),
                 "oauth_client_id_fixed": bool(self.settings.oauth_client_id),
                 "oauth_registration_enabled": self.settings.oauth_allow_registration,
                 "catalog_loaded": self.catalog is not None,
@@ -1010,6 +1036,7 @@ class ReliquaryChatProxy:
                             "websiteUrl": SERVER_WEBSITE_URL,
                             **({"icons": icons} if (icons := server_icons()) else {}),
                         },
+                        **({"instructions": GEMINI_INSTRUCTIONS} if profile.name == "gemini" else {}),
                     },
                 ),
                 extra_headers={"Mcp-Session-Id": session_id, "MCP-Protocol-Version": negotiated_version},
@@ -1180,14 +1207,14 @@ class ReliquaryChatProxy:
 
     @staticmethod
     def _tool_category(tool_name: str) -> str:
-        # Claude endpoint names (reliquary_*) + OpenAI lean endpoint names (bare).
+        # Claude endpoint names (reliquary_*) + lean (OpenAI, Gemini) endpoint names (bare).
         writes = {
             # Claude
             "reliquary_add_memory", "reliquary_delete", "reliquary_update",
             "reliquary_add_image", "reliquary_delete_image",
             "reliquary_create_image_upload", "reliquary_commit_image_upload",
             "reliquary_compile_page", "reliquary_delete_page", "reliquary_propose_update",
-            # OpenAI lean endpoint (carve-out — must stay bare)
+            # Lean OpenAI/Gemini endpoints (carve-out — must stay bare)
             "add_memory", "delete", "update", "add_image", "delete_image",
             "create_image_upload", "commit_image_upload", "propose_update",
         }
@@ -1196,7 +1223,7 @@ class ReliquaryChatProxy:
             "reliquary_search", "reliquary_fetch", "reliquary_fetch_image",
             "reliquary_list_domains", "reliquary_list_pages", "reliquary_page_history",
             "reliquary_capabilities",
-            # OpenAI lean endpoint (carve-out — must stay bare)
+            # Lean OpenAI/Gemini endpoints (carve-out — must stay bare)
             "search", "fetch", "fetch_image", "list_domains", "capabilities",
         }
         if tool_name in writes:
@@ -1291,8 +1318,8 @@ class ReliquaryChatProxy:
     @staticmethod
     def _resource_on_endpoint(profile: EndpointProfile, uri: str) -> bool:
         # The search view belongs to the Claude endpoint's reliquary_search; the
-        # lean OpenAI endpoint links no view, so it does not offer one either.
-        return uri != SEARCH_VIEW_URI or profile.name != "openai"
+        # lean endpoints link no view, so they do not offer one either.
+        return uri != SEARCH_VIEW_URI or not profile.lean
 
     def _search_view_contents(self) -> dict[str, Any]:
         if self._search_view_html is None:
@@ -1464,8 +1491,7 @@ class ReliquaryChatProxy:
         ]
 
     def handle_capabilities_tool(self, profile: "EndpointProfile", context=None, can_write: bool = False) -> dict[str, Any]:
-        is_openai = profile.name == "openai"
-        tp = "" if is_openai else "reliquary_"
+        tp = "" if profile.lean else "reliquary_"
         # Reflect the request's ACTUAL scope: a read-only token must not see write
         # tools advertised as available (that would contradict tools/list and any
         # call would return insufficient_scope). Write tools surface only with write.
@@ -1481,7 +1507,8 @@ class ReliquaryChatProxy:
                 "imported_records": "read-only (protected); user-written records are mutable",
                 "corrections": f"propose changes to imported records with {tp}propose_update (never mutates the import)",
                 "write_scope": "write tools require a write-scoped token",
-                "user_id": "not accepted on the OpenAI endpoint" if is_openai else "optional override accepted",
+                "user_id": (f"not accepted on the {'OpenAI' if profile.name == 'openai' else 'Gemini'} endpoint"
+                            if profile.lean else "optional override accepted"),
             },
             "images": f"store/fetch binary blobs with {tp}add_image / {tp}fetch_image (+ upload flow)",
             "taxonomy": {
@@ -1512,7 +1539,7 @@ class ReliquaryChatProxy:
     def mcp_tools_for(self, profile: EndpointProfile, *, can_write: bool = False) -> list[dict[str, Any]]:
         read_only = {"readOnlyHint": True, "openWorldHint": False}
         routing_hint = self._routing_hint()
-        if profile.name == "openai":
+        if profile.lean:
             tools = [
                 {
                     "name": "search",
@@ -1722,6 +1749,11 @@ class ReliquaryChatProxy:
                         }, "required": ["target_id"], "additionalProperties": False},
                     }
                 )
+            if profile.name == "gemini":
+                # Gemini does not read structuredContent; results carry their
+                # data as JSON text, so no output schema is advertised.
+                for tool in tools:
+                    tool.pop("outputSchema", None)
             return tools
 
         claude_tools = [
@@ -2023,6 +2055,15 @@ class ReliquaryChatProxy:
         # OpenAI's search/fetch contract mirrors structuredContent as JSON text
         # for clients that parse content instead. Keep Claude's readable text
         # and every other tool's existing presentation unchanged.
+        if profile.name == "gemini":
+            # Gemini does not read structuredContent: every result carries it as
+            # JSON in its first text block (fetch_image without the base64,
+            # which the image block already carries).
+            structured = result["structuredContent"]
+            if tool_name == "fetch_image":
+                structured = {k: v for k, v in structured.items() if k != "image_base64"}
+            text = {"type": "text", "text": json.dumps(structured, ensure_ascii=False)}
+            return {**result, "content": [text, *result["content"][1:]]}
         if profile.name != "openai" or tool_name not in {"search", "fetch"}:
             return result
         if result.get("isError"):
@@ -2045,7 +2086,7 @@ class ReliquaryChatProxy:
 
     async def _dispatch_mcp_tool(self, profile: EndpointProfile, tool_name: str, arguments: dict[str, Any], *, can_write: bool = False, context=None) -> dict[str, Any]:
         try:
-            if profile.name == "openai":
+            if profile.lean:
                 if tool_name == "capabilities":
                     return self.handle_capabilities_tool(profile, context=context, can_write=can_write)
                 if tool_name == "search":
@@ -2121,6 +2162,7 @@ class ReliquaryChatProxy:
                     "approx_memory_count": memory_count,
                     "claude_mcp_path": self.settings.claude_mcp_path,
                     "openai_mcp_path": self.settings.openai_mcp_path,
+                    "gemini_mcp_path": self.settings.gemini_mcp_path,
                     "catalog_loaded": self.catalog is not None,
                     "catalog_records": len(self.catalog.records_by_id) if self.catalog else 0,
                     "catalog_domains": self.catalog.routeable_domains if self.catalog else [],
@@ -3215,7 +3257,7 @@ class ReliquaryChatProxy:
                 text="Could not record the upload slot (server storage); retry shortly.",
                 structured={"error": "state_write_failed"}, is_error=True)
         upload_url = self._absolute_url(f"/uploads/{upload_id}")
-        commit_tool = "commit_image_upload" if profile and profile.name == "openai" else "reliquary_commit_image_upload"
+        commit_tool = "commit_image_upload" if profile and profile.lean else "reliquary_commit_image_upload"
         return self.mcp_tool_result(
             text=(
                 f"Created upload slot {upload_id}. POST the raw bytes to {upload_url} with the SAME "
@@ -3268,10 +3310,10 @@ class ReliquaryChatProxy:
         # Require the same write-scoped bearer used for the MCP endpoint that minted
         # this slot. Rejects anonymous and foreign-endpoint callers with 401 before
         # any request body is read, so unauthenticated traffic can't drive uploads.
-        profile_path = (
-            self.settings.openai_mcp_path if upload.profile == "openai" else self.settings.claude_mcp_path
+        profile = next(
+            (p for p in self.endpoint_profiles.values() if p.name == upload.profile),
+            self.endpoint_profiles.get(self.settings.claude_mcp_path),  # old slots carry no profile
         )
-        profile = self.endpoint_profiles.get(profile_path)
         headers = decode_headers(scope)
         if profile is None or not profile.allow_write or self.resolve_scope(profile, headers) != "write":
             await self._send_unauthorized(send)
@@ -5243,6 +5285,7 @@ def build_settings(args: argparse.Namespace) -> ProxySettings:
 
     claude_token = normalize_token(args.claude_mcp_token)
     openai_token = normalize_token(args.openai_mcp_token)
+    gemini_token = normalize_token(args.gemini_mcp_token)
 
     return ProxySettings(
         config_path=args.config,
@@ -5260,8 +5303,10 @@ def build_settings(args: argparse.Namespace) -> ProxySettings:
         system_instruction=args.system_instruction.strip() or DEFAULT_MEMORY_INSTRUCTION,
         claude_mcp_path=args.claude_mcp_path,
         openai_mcp_path=args.openai_mcp_path,
+        gemini_mcp_path=args.gemini_mcp_path,
         claude_token=claude_token,
         openai_token=openai_token,
+        gemini_token=gemini_token,
         mcp_allowed_origins=tuple(args.mcp_allowed_origin),
         dataset_path=args.dataset,
         oauth_client_id=normalize_token(args.oauth_client_id),
@@ -5346,8 +5391,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--system-instruction", default=DEFAULT_MEMORY_INSTRUCTION, help="Instruction text injected ahead of the retrieved memory block.")
     parser.add_argument("--claude-mcp-path", default=os.getenv("RELIQUARY_CLAUDE_MCP_PATH", "/claude/mcp"), help="Path for the bearer-protected Claude MCP endpoint.")
     parser.add_argument("--openai-mcp-path", default=os.getenv("RELIQUARY_OPENAI_MCP_PATH", "/openai/mcp"), help="Path for the OpenAI/ChatGPT MCP endpoint.")
+    parser.add_argument("--gemini-mcp-path", default=os.getenv("RELIQUARY_GEMINI_MCP_PATH", "/gemini/mcp"), help="Path for the Gemini MCP endpoint.")
     parser.add_argument("--claude-mcp-token", default=os.getenv("RELIQUARY_CLAUDE_MCP_TOKEN"), help="Bearer token required for the Claude MCP endpoint.")
     parser.add_argument("--openai-mcp-token", default=os.getenv("RELIQUARY_OPENAI_MCP_TOKEN"), help="Optional bearer token for the OpenAI MCP endpoint (OAuth also works).")
+    parser.add_argument("--gemini-mcp-token", default=os.getenv("RELIQUARY_GEMINI_MCP_TOKEN"), help="Optional bearer token for the Gemini MCP endpoint (OAuth also works).")
     parser.add_argument("--oauth-client-id", default=os.getenv("RELIQUARY_OAUTH_CLIENT_ID"), help="Pre-shared OAuth client_id. When set, only this id is accepted.")
     parser.add_argument(
         "--oauth-allow-registration",

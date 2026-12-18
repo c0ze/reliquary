@@ -22,8 +22,16 @@ See [README.md](README.md) for setup and [docs/GUIDE.md](docs/GUIDE.md) for usag
 
 Imported records are protected. Only user-write records may be updated or
 deleted; corrections to imports are separate proposed records. The lean OpenAI
-endpoint ignores caller user IDs on writes. The compiled registry is global,
-keyed by slug, and uses the configured default user.
+and Gemini endpoints ignore caller user IDs on writes. The compiled registry is
+global, keyed by slug, and uses the configured default user.
+
+There are three endpoint profiles: `claude` (the full `reliquary_*` surface)
+and `openai` and `gemini` (the lean, unprefixed surface, `EndpointProfile.lean`).
+Gemini ignores `structuredContent`, so the Gemini endpoint mirrors every result
+as JSON in its first text block and lists no `outputSchema`. Refresh tokens
+issued for Google's account-linking redirect hosts
+(`oauth.STATIC_REFRESH_REDIRECT_HOSTS`) do not rotate, so those grants have no
+replay detection: Google keeps the first refresh token it receives.
 
 Run one application process per state/blob/compiled directory. Locks are
 process-local. A compiled-page write serializes its registry and vector-index

@@ -18,6 +18,16 @@ REFRESH_TOKEN_TTL = 0  # 0 = non-expiring
 # After it, a replay is indistinguishable from an unknown token and just returns
 # invalid_grant — fine, since any legitimate successor has long since rotated past it.
 REFRESH_REUSE_GRACE = 24 * 3600
+# Google's account-linking redirect hosts (Gemini custom MCP apps). Google keeps
+# the first refresh token it receives and asks the token endpoint to return that
+# same token on every refresh, so a rotating token would be replayed and the
+# grant revoked at its second refresh. Grants issued to these hosts do not
+# rotate, and so have no replay detection; revocation still drops them.
+STATIC_REFRESH_REDIRECT_HOSTS = frozenset({
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+})
 # Token stores are keyed by "sha256:<hex of the token>"; unprefixed keys are
 # plaintext tokens from older state files and are hashed on load.
 TOKEN_KEY_PREFIX = "sha256:"
@@ -77,6 +87,7 @@ class RefreshToken:
     expires_at: float | None = None  # None = non-expiring
     consumed: bool = False
     consumed_at: float | None = None
+    rotating: bool = True  # False: refreshing returns this same token (Google)
 
 
 class OAuthProvider:
@@ -331,7 +342,8 @@ class OAuthProvider:
                 None,
             )
         access_token, refresh_token = self.issue_token_pair(
-            client_id=entry.client_id, scope=scope, resource=entry.resource
+            client_id=entry.client_id, scope=scope, resource=entry.resource,
+            rotating=self._host_from_uri(entry.redirect_uri) not in STATIC_REFRESH_REDIRECT_HOSTS,
         )
         return (
             {
@@ -457,6 +469,16 @@ class OAuthProvider:
         if entry.consumed:
             self._revoke_family(entry.family_id)  # replay of a rotated token => theft; kill the family
             return None, (400, "invalid_grant", "refresh token reuse detected; session revoked")
+        if not entry.rotating:
+            # Google keeps the first refresh token: renew only the access token.
+            access_token = self.issue_access_token(
+                client_id=entry.client_id, scope=entry.scope, resource=entry.resource, family_id=entry.family_id,
+            )
+            return (
+                {"access_token": access_token, "token_type": "Bearer",
+                 "expires_in": int(self.access_token_ttl), "refresh_token": presented, "scope": entry.scope},
+                None,
+            )
         # Mark the old token consumed only AFTER the new pair is issued, so a failure
         # mid-rotation can't leave the user with a consumed-but-unreplaced token.
         access_token, refresh_token = self.issue_token_pair(
@@ -514,13 +536,16 @@ class OAuthProvider:
         if self._token_store is not None:
             self._token_store.save({token: asdict(at) for token, at in self._access_tokens.items()})
 
-    def issue_token_pair(self, *, client_id: str, scope: str, resource: str | None = None, family_id: str | None = None) -> tuple[str, str]:
+    def issue_token_pair(self, *, client_id: str, scope: str, resource: str | None = None, family_id: str | None = None,
+                         rotating: bool = True) -> tuple[str, str]:
         family_id = family_id or secrets.token_urlsafe(12)
         access = self.issue_access_token(client_id=client_id, scope=scope, resource=resource, family_id=family_id)
-        refresh = self._issue_refresh_token(client_id=client_id, scope=scope, resource=resource, family_id=family_id)
+        refresh = self._issue_refresh_token(client_id=client_id, scope=scope, resource=resource, family_id=family_id,
+                                            rotating=rotating)
         return access, refresh
 
-    def _issue_refresh_token(self, *, client_id: str, scope: str, resource: str | None, family_id: str) -> str:
+    def _issue_refresh_token(self, *, client_id: str, scope: str, resource: str | None, family_id: str,
+                             rotating: bool = True) -> str:
         token = secrets.token_urlsafe(32)
         now = time.time()
         expires_at = (now + self.refresh_token_ttl) if self.refresh_token_ttl else None
@@ -531,6 +556,7 @@ class OAuthProvider:
             family_id=family_id,
             created_at=now,
             expires_at=expires_at,
+            rotating=rotating,
         )
         self._persist_refresh_tokens()
         return token
@@ -555,6 +581,7 @@ class OAuthProvider:
                     expires_at=(float(entry["expires_at"]) if entry.get("expires_at") is not None else None),
                     consumed=bool(entry.get("consumed", False)),
                     consumed_at=(float(entry["consumed_at"]) if entry.get("consumed_at") is not None else None),
+                    rotating=bool(entry.get("rotating", True)),  # files from 0.5.x: rotating
                 )
             except (KeyError, TypeError, ValueError):
                 continue
