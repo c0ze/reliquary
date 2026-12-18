@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import socket
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+from blobs import BlobStore  # noqa: E402
+from compiled import PageInfo, PageRegistry  # noqa: E402
 
 CLAUDE = {"authorization": "Bearer claude-secret"}
 PNG = b"\x89PNG\r\n\x1a\n" + b"audit"
@@ -225,3 +233,59 @@ def test_plain_image_url_still_stores_and_asks_for_identity(make_proxy, monkeypa
     assert requests[0].url.host == "93.184.216.34"
     assert requests[0].headers["host"] == "example.com"
     assert requests[0].extensions["sni_hostname"] == "example.com"
+
+
+# --- 5. an interrupted page delete must never release bytes another page holds ---
+
+
+def _registry_with_shared_blob(tmp_path):
+    blobs = BlobStore(blob_dir=str(tmp_path / "blobs"), signing_key=b"k", max_bytes=0)
+    reg = PageRegistry(registry_dir=str(tmp_path / "reg"), blobs=blobs)
+    first = reg.put_revision("first", "shared body", {"title": "First"})
+    # A second page referencing the same revision bytes, holding its own reference.
+    blobs.put(blobs.get(first.current_blob)[0], mimetype="text/markdown")
+    reg._save(PageInfo(slug="second", current_blob=first.current_blob))
+    assert blobs.info(first.current_blob).ref_count == 2
+    return reg, blobs, first.current_blob
+
+
+def test_failed_registry_removal_releases_nothing_so_a_retry_cannot_double_release(tmp_path, monkeypatch):
+    import compiled
+
+    reg, blobs, blob = _registry_with_shared_blob(tmp_path)
+    target = reg._path("first")
+    original = os.remove
+
+    def fail_registry(path):
+        if str(path) == target:
+            raise OSError("simulated failure removing the registry entry")
+        return original(path)
+
+    monkeypatch.setattr(compiled.os, "remove", fail_registry)
+    with pytest.raises(OSError):
+        reg.delete("first")
+    monkeypatch.setattr(compiled.os, "remove", original)
+    assert blobs.info(blob).ref_count == 2  # nothing released
+
+    assert reg.delete("first") is not None
+    assert reg.read_body("second") is not None  # the other page still has its bytes
+    assert blobs.info(blob).ref_count == 1  # exactly the reference that remains
+
+
+def test_interruption_after_registry_removal_only_leaks_and_retry_finds_no_page(tmp_path, monkeypatch):
+    reg, blobs, blob = _registry_with_shared_blob(tmp_path)
+
+    class Crash(BaseException):
+        pass
+
+    def die(*args, **kwargs):
+        raise Crash()
+
+    monkeypatch.setattr(blobs, "delete", die)
+    with pytest.raises(Crash):
+        reg.delete("first")
+    monkeypatch.undo()
+    assert reg.get("first") is None  # a retry finds no page to release again
+    assert reg.delete("first") is None
+    assert reg.read_body("second") is not None
+    assert blobs.info(blob).ref_count == 2  # a leaked reference, never a lost one
