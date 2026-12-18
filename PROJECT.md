@@ -99,18 +99,17 @@ still apply. Since 2026-12-19 both list `/claude/`, `/openai/`, `/gemini/`,
 path needs both rules. A push to `main` publishes the image to GHCR and Docker
 Hub (`docker-publish.yml`).
 
-Since 2026-12-19 the stack runs 0.6.0 (`main` 8c67d14: the December audit
-fixes and the Gemini endpoint) as a locally built image,
-`reliquary:local-0.6.0-8c67d14`, because `main` was not pushed when it was
-deployed; once it is pushed, re-pin the compose file to the published digest of
-that commit's `sha-` tag. The compose file before it is
-`docker-compose.yml.pre-0.6.0`, and the state directory before the first 0.6.0
-start is in `/home/arda/reliquary-deploy/backups/pre-0.6.0-20261219/`. 0.6.0
-adds one field to stored refresh tokens (`rotating`); 0.5.3 ignores it, so
-rolling back is re-pinning 0.5.3's digest
+Since 2026-12-19 the stack runs the published 0.6.0 image
+(`ghcr.io/c0ze/reliquary:0.6.0`, tag `v0.6.0`, `main` 75dea52: the December
+audit fixes, the Gemini endpoint and mem0ai 2.0.20), pinned by digest in that
+compose file; the compose file before it is `docker-compose.yml.pre-0.6.0`, and
+the state directory before the first 0.6.0 start is in
+`/home/arda/reliquary-deploy/backups/pre-0.6.0-20261219/`. 0.6.0 adds one field
+to stored refresh tokens (`rotating`), which 0.5.3 ignores, and writes the same
+Qdrant payloads as before, so rolling back is re-pinning 0.5.3's digest
 (`sha256:d658c45bfcf7b1dfae4e3d2e9f396db97213cfc93b7621cf9aaa4e2166124a30`) and
-recreating `app`, after which a Gemini grant rotates again and is revoked at
-its second refresh. 0.5.3 (`main` d0c4c14, the MCP Apps search view) ran from
+recreating `app`; a Gemini grant then rotates again and is revoked at its
+second refresh. 0.5.3 (`main` d0c4c14, the MCP Apps search view) ran from
 2026-12-01 and 0.5.2 (`main` 6d88523) from 2026-11-11, both as published images
 pinned by digest. The token stores are migrated to hashed keys. Pre-0.5.2 state, blobs,
 compiled pages and a Qdrant snapshot are in
