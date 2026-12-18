@@ -2559,7 +2559,7 @@ class ReliquaryChatProxy:
                 is_error=True,
             )
         user_id = str(arguments.get("user_id") or self.settings.user_id)
-        infer = bool(arguments.get("infer", False))
+        infer = arguments.get("infer") is True  # only a JSON true; "false" must not infer
         metadata = arguments.get("metadata") or {}
         if not isinstance(metadata, dict):
             return self.mcp_tool_result(
@@ -2580,6 +2580,13 @@ class ReliquaryChatProxy:
         result = await self.add_memory(text, user_id=user_id, metadata=metadata, infer=infer)
         new_ids = added_memory_ids(result)
         await self._fan_out_staleness(new_ids, metadata)
+        if not new_ids:
+            hint = " Inference extracted no fact; retry with `infer` false to store the text verbatim." if infer else ""
+            return self.mcp_tool_result(
+                text=f"Nothing was stored for user_id={user_id}.{hint}",
+                structured={"error": "nothing_stored", "user_id": user_id, "infer": infer},
+                is_error=True,
+            )
         if len(new_ids) == 1:
             id_note = f" (id={new_ids[0]})"
         elif new_ids:
@@ -2904,6 +2911,11 @@ class ReliquaryChatProxy:
         # so there is no staleness fan-out (unlike handle_add_memory_tool).
         result = await self.add_memory(text, user_id=user_id, metadata=metadata, infer=False)
         new_ids = added_memory_ids(result)
+        if not new_ids:
+            return self.mcp_tool_result(
+                text=f"Nothing was stored; no correction was filed for {target_id}.",
+                structured={"error": "nothing_stored", "target_id": target_id},
+                is_error=True)
         # Expose the full ids list (mirrors add_memory) so an empty result is
         # distinguishable from a stored id rather than an ambiguous null.
         return self.mcp_tool_result(

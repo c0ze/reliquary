@@ -111,3 +111,59 @@ def test_no_write_path_hands_caller_entity_keys_to_the_backend(make_proxy):
     # Still owned by the default user: the default search finds the update.
     hits = call(proxy, "claude", "reliquary_search", {"query": "plain note"})["structuredContent"]["results"]
     assert mid in [hit["id"] for hit in hits]
+
+
+# --- 2. add_memory never reports a write that stored nothing -----------------
+
+@pytest.mark.parametrize("value", ["false", "true", "0", 1, None])
+def test_add_memory_infers_only_for_a_json_true(make_proxy, value):
+    # A string "false" used to switch inference on (bool("false") is True), so
+    # the text went through LLM extraction instead of being stored verbatim.
+    memory = RecordingMemory()
+    proxy = make_proxy(memory=memory)
+    result = call(proxy, "claude", "reliquary_add_memory", {"text": "keep this verbatim", "infer": value})
+    assert not result["isError"]
+    assert memory.writes[-1][2] is False
+    assert result["structuredContent"]["infer"] is False
+
+
+def test_add_memory_with_json_true_still_infers(make_proxy):
+    memory = RecordingMemory()
+    proxy = make_proxy(memory=memory)
+    call(proxy, "claude", "reliquary_add_memory", {"text": "I like tea", "infer": True})
+    assert memory.writes[-1][2] is True
+
+
+@pytest.mark.parametrize("endpoint,tool", [("claude", "reliquary_add_memory"), ("openai", "add_memory")])
+def test_add_memory_that_stores_nothing_is_an_error(make_proxy, endpoint, tool):
+    # mem0 inference can extract no fact; answering "Stored memory" makes the
+    # model tell the user something was remembered when nothing was written.
+    proxy = make_proxy(memory=RecordingMemory(add_results=[]))
+    result = call(proxy, endpoint, tool, {"text": "hello there", "infer": True})
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == "nothing_stored"
+    text = result["content"][0]["text"]
+    assert "Stored memory" not in text
+    assert "nothing was stored" in text.lower()
+    assert "infer" in text
+
+
+def test_add_memory_verbatim_that_stores_nothing_does_not_suggest_infer(make_proxy):
+    proxy = make_proxy(memory=RecordingMemory(add_results=[]))
+    result = call(proxy, "claude", "reliquary_add_memory", {"text": "hello there"})
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == "nothing_stored"
+    assert "infer" not in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize("endpoint,tool", [("claude", "reliquary_propose_update"), ("openai", "propose_update")])
+def test_propose_update_that_stores_nothing_is_an_error(make_proxy, endpoint, tool):
+    # "Filed correction" with no id means the correction does not exist.
+    memory = RecordingMemory()
+    proxy = make_proxy(memory=memory)
+    target = call(proxy, "claude", "reliquary_add_memory", {"text": "door code 1234"})["structuredContent"]["ids"][0]
+    memory.add_results = []
+    result = call(proxy, endpoint, tool, {"target_id": target, "reason": "code changed"})
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == "nothing_stored"
+    assert "Filed correction" not in result["content"][0]["text"]
