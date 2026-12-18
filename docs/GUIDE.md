@@ -237,7 +237,7 @@ file** (`config.yaml`). Run `python app/server.py --help` for every flag.
 | `RELIQUARY_NATIVE_HYBRID` | `auto` | `auto`/`on`/`off` — detect/assume/disable mem0's server-side BM25 hybrid; see [Native hybrid search](#native-hybrid-search) |
 | `RELIQUARY_CLAUDE_MCP_PATH` / `RELIQUARY_OPENAI_MCP_PATH` | `/claude/mcp` / `/openai/mcp` | Override endpoint paths |
 | `RELIQUARY_USER_ID` | `default` | Mem0 user_id for retrieval and writes; `app/ingest.py` reads it too, so imports land where the server looks |
-| `RELIQUARY_STATIC_TOKENS` | — | Extra named bearers with their own scope: `label:scope:token` entries separated by `;`, scope `read` or `write` (anything but `read` grants write) |
+| `RELIQUARY_STATIC_TOKENS` | — | Extra named bearers with their own scope: `label:scope:token` entries separated by `;`, scope `read` or `write` (only `write`, the legacy `mcp` or an empty scope grants write; an unrecognised scope such as `rw` is read-only) |
 | `RELIQUARY_IMAGE_URL_INGEST` | `true` | Let `add_image` fetch a `source_url` server-side (public addresses only). Set `false` for no outbound requests on a caller's behalf; a blank value also means false |
 | `RELIQUARY_MEMORY_CONCURRENT_READS` | auto | `true`/`false` forces concurrent or serialized memory reads; unset = concurrent only for a Qdrant server (a blank value means false) |
 | `RELIQUARY_AUDIT_LOG` | — | Append a JSONL line per write (add/update/delete) to this path |
@@ -391,6 +391,9 @@ python examples/obsidian_to_jsonl.py ~/Documents/obsidian/myvault \
 # 2) Ingest it (re-run both steps after editing notes; unchanged notes are skipped):
 python app/ingest.py corpus.jsonl --config config.yaml
 ```
+
+The app loads the catalog once at startup, so restart it after an ingest
+(`docker compose restart app`) for `fetch` and routing to see the new corpus.
 
 What it produces per note:
 
@@ -625,7 +628,8 @@ cloudflared tunnel run reliquary
 
 Then point both connectors at `https://mem0.example.com/claude/mcp` and
 `…/openai/mcp`. Narrow the tunnel to the needed paths if you like
-(`/claude/*`, `/openai/*`, `/oauth/*`, `/.well-known/*`, `/healthz`).
+(`/claude/*`, `/openai/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`;
+add `/blobs/*` for signed image links, see [INGRESS.md](INGRESS.md)).
 
 ### Caddy / Traefik (own domain + server)
 
@@ -902,7 +906,8 @@ sequence: `/.well-known/*` → `/oauth/register` → `/oauth/authorize` →
 - **Publish only behind TLS**, and prefer narrowing your proxy to the
   `/claude/*`, `/openai/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
   paths. (`/uploads/*` requires the same write bearer as the MCP endpoint that
-  minted the slot.)
+  minted the slot.) Add `/blobs/*` if signed image links and search-view images
+  should work outside your network (unsigned requests get `403`).
 - **Don't commit secrets or your corpus.** `.env`, `.env.*` (except
   `.env.example`), `config.yaml`, `*.jsonl`, and `qdrant_storage/` are gitignored.
 - **Mem0 telemetry is off.** Mem0 sends anonymous usage events to PostHog

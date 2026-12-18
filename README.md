@@ -43,7 +43,9 @@ external APIs), auth, and external-access options (Cloudflare Tunnel / Tailscale
 
 For a publicly reachable deployment see [`docs/INGRESS.md`](docs/INGRESS.md)
 for a reverse-proxy allowlist (Caddy + nginx examples) that blocks internal
-routes (`/status`, `/metrics`, `/blobs/*`, `/v1/*`) from the public internet.
+routes (`/status`, `/metrics`, `/v1/*`) from the public internet. It allows
+`/blobs/*` so signed image links and search-view images work; drop it to keep
+blobs private.
 
 **Opt-in operational guardrails** (all default off — no behavior change unless
 explicitly configured):
@@ -274,7 +276,9 @@ config file (see [config.example.yaml](config.example.yaml)). Highlights:
   `/claude/*`, `/openai/*`, `/uploads/*`, `/oauth/*`, `/.well-known/*`, `/healthz`
   paths. (`/uploads/*` requires the same write bearer as the MCP endpoint that
   minted the slot — anonymous uploads are rejected with `401` before any bytes are
-  read; the one-time slot id is also unguessable and short-lived.)
+  read; the one-time slot id is also unguessable and short-lived.) Add `/blobs/*`
+  if signed image links and search-view images should work outside your network
+  (unsigned requests get `403`).
 
 ## Loading data
 
@@ -288,6 +292,8 @@ unchanged records and updates changed ones by their stable `id`, so it never
 duplicates the corpus (`--no-incremental` adds blindly; use it only on an empty
 collection). `--user-id` defaults to `RELIQUARY_USER_ID` or `default`, the
 same as the server; records ingested under another id are invisible to it.
+Restart the app after an ingest (`docker compose restart app`): it loads the
+catalog once at startup, so until then `fetch` and routing see the old corpus.
 
 `metadata.title` is used as the result title; `domain`/`hall`/`room`/`topic`
 enable routing (stored as slugs, e.g. `Work Notes` → `work-notes`); a
