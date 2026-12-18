@@ -13,6 +13,9 @@ See [README.md](README.md) for setup and [docs/GUIDE.md](docs/GUIDE.md) for usag
 - `app/catalog.py`: imported JSONL catalog and taxonomy routing.
 - `app/ingest.py`: import CLI and Mem0 configuration loading. Mem0 2.x requires
   entity IDs in `filters` for reads; its listing API defaults to only 20 items.
+  Since 2.0.18 `update()` merges metadata (every update goes through
+  `update_memory_record`, which removes the keys left out) and `search`/`get_all`
+  hide records with a past `expiration_date` (Reliquary passes `show_expired`).
 - `app/blobs.py` / `app/compiled.py`: content-addressed bytes, reference counts,
   authoritative ownership, revision registry and synthesis status.
 - `app/urlfetch.py`: validates every DNS answer; image requests connect to the

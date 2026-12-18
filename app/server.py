@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 import httpx
 
 import health
-from ingest import load_config
+from ingest import load_config, update_memory_record
 from oauth import OAuthProvider, RegistrationDisabledError, scope_is_write
 from catalog import CorpusCatalog
 from metadata_policy import (
@@ -450,7 +450,7 @@ class ReliquaryChatProxy:
             self._search_limit_param,
         ) = self._detect_search_api()
         vector_store = getattr(self.memory, "vector_store", None)
-        # _has_bm25_slot is a private mem0 attribute tied to the mem0ai==2.0.4 pin; if a
+        # _has_bm25_slot is a private mem0 attribute tied to the mem0ai==2.0.20 pin; if a
         # future rename drops it, getattr returns False and auto mode fails safe back to
         # dense + get_all lexical fallback.
         has_bm25_slot = bool(getattr(vector_store, "_has_bm25_slot", False))
@@ -2645,7 +2645,7 @@ class ReliquaryChatProxy:
         async with self.memory_lock.write():
             if info.memory_id:
                 try:
-                    await asyncio.to_thread(self.compiled_memory.update, info.memory_id, text, metadata=metadata)
+                    await asyncio.to_thread(update_memory_record, self.compiled_memory, info.memory_id, text, metadata)
                     return info.memory_id
                 except Exception:
                     LOG.exception("Compiled re-index failed for slug=%s", info.slug)
@@ -4306,6 +4306,7 @@ class ReliquaryChatProxy:
             # routing filters merge into the same dict.
             combined_filters["user_id"] = user_id
             kwargs["filters"] = combined_filters
+        kwargs.update(self._show_expired(self.memory.search))
         try:
             async with self._read_lock():
                 result = await asyncio.to_thread(self.memory.search, query, **kwargs)
@@ -4445,6 +4446,7 @@ class ReliquaryChatProxy:
         else:
             search_filters["user_id"] = user_id
             kwargs["filters"] = search_filters
+        kwargs.update(self._show_expired(self.compiled_memory.search))
         try:
             async with self._read_lock():
                 result = await asyncio.to_thread(self.compiled_memory.search, query, **kwargs)
@@ -4527,7 +4529,19 @@ class ReliquaryChatProxy:
             kwargs["top_k"] = top_k
         elif "limit" in parameters:
             kwargs["limit"] = top_k
+        if "show_expired" in parameters:
+            kwargs["show_expired"] = True
         return kwargs
+
+    @staticmethod
+    def _show_expired(method: Any) -> dict[str, Any]:
+        """Mem0 2.0.18+ leaves out of search and get_all a record whose payload
+        holds a past ``expiration_date``. Reliquary has no expiry: a caller or
+        corpus field of that name must not hide a record."""
+        try:
+            return {"show_expired": True} if "show_expired" in inspect.signature(method).parameters else {}
+        except (TypeError, ValueError):
+            return {}
 
     @staticmethod
     def _memory_text(record: dict[str, Any]) -> str:
@@ -4646,7 +4660,7 @@ class ReliquaryChatProxy:
     async def update_memory(self, record_id: str, data: str, *, metadata: dict[str, Any] | None = None) -> None:
         self._schedule_reap()
         async with self.memory_lock.write():
-            await drain_on_cancel(asyncio.to_thread(self.memory.update, record_id, data, metadata))
+            await drain_on_cancel(asyncio.to_thread(update_memory_record, self.memory, record_id, data, metadata))
         self._count_cache = None
 
     def is_allowed_mcp_origin(self, headers: dict[str, str]) -> bool:
