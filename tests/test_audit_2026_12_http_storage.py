@@ -129,3 +129,15 @@ def test_streaming_chat_drops_content_encoding_of_the_body_httpx_decoded(make_pr
     assert resp["status"] == 200
     assert resp["body"] == raw
     assert "content-encoding" not in resp["headers"]
+
+
+# --- 3. ping answers the empty result the MCP spec defines ---------------------
+
+
+def test_ping_result_is_empty_because_sdk_clients_reject_extra_keys(proxy):
+    # The TypeScript MCP SDK validates ping with a strict empty schema: any key
+    # makes client.ping() throw on hosts that ping for keepalive.
+    resp = _call(proxy, "POST", "/claude/mcp", headers=CLAUDE,
+                 body=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode())
+    assert resp["status"] == 200
+    assert json.loads(resp["body"])["result"] == {}

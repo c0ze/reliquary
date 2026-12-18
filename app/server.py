@@ -1033,7 +1033,7 @@ class ReliquaryChatProxy:
             await self.send_json(
                 send,
                 200,
-                self.mcp_success(request_id, {"ok": True}),
+                self.mcp_success(request_id, {}),
                 extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
             )
             return
