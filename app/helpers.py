@@ -289,7 +289,8 @@ def response_headers_from_httpx(
     upstream_headers: "httpx.Headers",
     extra: dict[str, str] | None = None,
 ) -> list[tuple[bytes, bytes]]:
-    excluded = {"content-length", "transfer-encoding", "connection", "keep-alive"}
+    # content-encoding: httpx hands back decoded bytes, so the upstream label would be false.
+    excluded = {"content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive"}
     headers: list[tuple[bytes, bytes]] = []
     for key, value in upstream_headers.multi_items():
         if key.lower() in excluded:

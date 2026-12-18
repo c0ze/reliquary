@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 
+import httpx
 import pytest
 
 CLAUDE = {"authorization": "Bearer claude-secret"}
@@ -89,3 +91,41 @@ def test_send_json_builds_the_body_before_the_start(monkeypatch):
     with pytest.raises(UnicodeEncodeError):
         asyncio.run(server.ReliquaryChatProxy.send_json(send, 200, {"a": 1}))
     assert sent == []
+
+
+# --- 2. the /v1 relay must not label decoded bytes as compressed ---------------
+# httpx asks upstream for gzip and hands back decoded bytes; forwarding the
+# upstream Content-Encoding makes the client try to gunzip plain JSON.
+
+
+def _gzip_upstream(raw: bytes, content_type: str):
+    def respond(request):
+        return httpx.Response(200, content=gzip.compress(raw),
+                              headers={"content-type": content_type, "content-encoding": "gzip"})
+    return httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+
+def test_passthrough_drops_content_encoding_of_the_body_httpx_decoded(make_proxy):
+    raw = b'{"data":[]}'
+    p = make_proxy(upstream_base_url="http://upstream.example/v1")
+    p.client = _gzip_upstream(raw, "application/json")
+    resp = _call(p, "GET", "/v1/models", headers=CLAUDE)
+    assert resp["status"] == 200
+    assert resp["body"] == raw
+    assert "content-encoding" not in resp["headers"]
+
+
+def test_streaming_chat_drops_content_encoding_of_the_body_httpx_decoded(make_proxy, monkeypatch):
+    raw = b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+    p = make_proxy(upstream_base_url="http://upstream.example/v1")
+    p.client = _gzip_upstream(raw, "text/event-stream")
+
+    async def no_hits(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(p, "search_memories", no_hits)
+    body = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "hello"}]}).encode()
+    resp = _call(p, "POST", "/v1/chat/completions", headers=CLAUDE, body=body)
+    assert resp["status"] == 200
+    assert resp["body"] == raw
+    assert "content-encoding" not in resp["headers"]
