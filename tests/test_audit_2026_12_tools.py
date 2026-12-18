@@ -210,3 +210,29 @@ def test_uuid_lookup_that_raises_is_still_backend_unavailable(make_proxy, endpoi
     result = call(proxy, endpoint, tool, {"id": str(uuid.uuid4())})
     assert result["isError"] is True
     assert _payload(result)["error"] == "backend_unavailable"
+
+
+# --- 4. fetch_image attaches image blocks only for inline-safe images --------
+
+@pytest.mark.parametrize("endpoint,tool", [("claude", "reliquary_fetch_image"), ("openai", "fetch_image")])
+def test_fetch_image_of_a_page_revision_has_no_image_block(proxy, endpoint, tool):
+    # Hosts forward MCP image blocks to a model API that accepts only
+    # png/jpeg/gif/webp; a text/markdown image block fails the whole turn.
+    call(proxy, "claude", "reliquary_compile_page", {"slug": "notes", "title": "Notes", "markdown": "# hi"})
+    revision = call(proxy, "claude", "reliquary_page_history", {"slug": "notes"})["structuredContent"]["revisions"][0]
+    result = call(proxy, endpoint, tool, {"id": revision}, can_write=False)
+    assert not result["isError"]
+    assert [block["type"] for block in result["content"]] == ["text"]
+    sc = result["structuredContent"]
+    assert "image_base64" not in sc
+    assert sc["url"] and sc["mimetype"] == "text/markdown"
+    assert "not an inline image" in result["content"][0]["text"]
+
+
+def test_fetch_image_of_a_png_still_has_an_image_block(proxy):
+    blob_id = call(proxy, "claude", "reliquary_add_image",
+                   {"image_base64": base64.b64encode(PNG).decode(), "caption": "photo"})["structuredContent"]["blob_id"]
+    result = call(proxy, "openai", "fetch_image", {"id": blob_id}, can_write=False)
+    blocks = [block for block in result["content"] if block["type"] == "image"]
+    assert [block["mimeType"] for block in blocks] == ["image/png"]
+    assert base64.b64decode(result["structuredContent"]["image_base64"]) == PNG

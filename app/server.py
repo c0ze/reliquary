@@ -3764,7 +3764,11 @@ class ReliquaryChatProxy:
         size = len(data)
         structured: dict[str, Any] = {"blob_id": blob_id, "url": url, "mimetype": mimetype, "size": size}
         image: tuple[str, str] | None = None
-        if size <= INLINE_IMAGE_MAX_BYTES:
+        if mimetype not in _INLINE_SAFE_MIMETYPES:
+            # Page revisions (markdown) and other non-images: hosts reject image
+            # blocks of other media types, failing the whole turn.
+            note = " This blob is not an inline image; download via the signed URL."
+        elif size <= INLINE_IMAGE_MAX_BYTES:
             encoded = base64.b64encode(data).decode("ascii")
             structured["image_base64"] = encoded
             image = (encoded, mimetype)
