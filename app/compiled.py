@@ -318,16 +318,18 @@ class PageRegistry:
             info = self.get(slug)
             if info is None:
                 return None
+            # Registry entry first: an interruption after it only leaks references
+            # (an orphan the lint reports); a retry finds no page to release twice.
+            try:
+                os.remove(self._path(slug))
+            except FileNotFoundError:
+                pass
             for blob in [info.current_blob, *info.history]:
                 if blob:
                     try:
                         self.blobs.delete(blob)
                     except Exception:
                         pass  # best-effort; a missing/shared blob must not block delete
-            try:
-                os.remove(self._path(slug))
-            except FileNotFoundError:
-                pass
             return info
 
     def set_status(self, slug: str, status: str) -> "PageInfo | None":
