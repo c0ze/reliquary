@@ -3569,7 +3569,8 @@ class ReliquaryChatProxy:
             try:
                 async with self.image_client.stream(
                     "GET", original_url.copy_with(host=address), follow_redirects=False,
-                    headers={"Host": original_url.netloc.decode("ascii")},
+                    # identity: a decoder would inflate a whole chunk before the cap below counts it.
+                    headers={"Host": original_url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                     extensions={"sni_hostname": original_url.raw_host.decode("ascii")},
                 ) as resp:
                     if resp.is_redirect:
@@ -3585,9 +3586,14 @@ class ReliquaryChatProxy:
                         return self.mcp_tool_result(
                             text=f"Fetch failed with HTTP {resp.status_code}.",
                             structured={"error": "fetch_failed", "status": resp.status_code}, is_error=True)
+                    encoding = resp.headers.get("content-encoding", "").strip().lower()
+                    if encoding not in ("", "identity"):
+                        return self.mcp_tool_result(
+                            text=f"Refusing a compressed response (Content-Encoding: {trim_text(encoding, 40)}).",
+                            structured={"error": "fetch_failed"}, is_error=True)
                     chunks: list[bytes] = []
                     total = 0
-                    async for chunk in resp.aiter_bytes():
+                    async for chunk in resp.aiter_raw():
                         total += len(chunk)
                         if max_bytes and total > max_bytes:
                             return self.mcp_tool_result(

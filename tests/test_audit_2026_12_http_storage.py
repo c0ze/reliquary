@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import socket
 
 import httpx
 import pytest
 
 CLAUDE = {"authorization": "Bearer claude-secret"}
+PNG = b"\x89PNG\r\n\x1a\n" + b"audit"
 
 
 def _call(app, method, path, *, headers=None, body=b""):
@@ -141,3 +143,85 @@ def test_ping_result_is_empty_because_sdk_clients_reject_extra_keys(proxy):
                  body=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode())
     assert resp["status"] == 200
     assert json.loads(resp["body"])["result"] == {}
+
+
+# --- 4. URL ingest never inflates a compressed body -----------------------------
+# The size cap counts the bytes we hold; a decoder inflating a nested gzip chunk
+# allocates gigabytes before any count runs.
+
+
+def _public_dns(monkeypatch):
+    def resolve(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+class _CountingStream(httpx.AsyncByteStream):
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.yielded = 0
+
+    async def __aiter__(self):
+        for start in range(0, len(self.data), 1024):
+            chunk = self.data[start:start + 1024]
+            self.yielded += len(chunk)
+            yield chunk
+
+
+def test_compressed_image_response_is_refused_without_inflating_it(make_proxy, monkeypatch):
+    _public_dns(monkeypatch)
+    p = make_proxy(blob_max_bytes=1024 * 1024)
+    bomb = gzip.compress(b"\0" * (8 * 1024 * 1024))  # ~8 KiB on the wire, 8 MiB inflated
+    stream = _CountingStream(bomb)
+    requests = []
+    inflated = []
+    real_decode = httpx._decoders.GZipDecoder.decode
+
+    def counting_decode(self, data):
+        out = real_decode(self, data)
+        inflated.append(len(out))
+        return out
+
+    monkeypatch.setattr(httpx._decoders.GZipDecoder, "decode", counting_decode)
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"content-type": "image/png", "content-encoding": "gzip"}, stream=stream)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(p, "image_client", client)
+            return await p._fetch_image_from_url("https://example.com/bomb.png")
+
+    result = asyncio.run(scenario())
+    assert isinstance(result, dict) and result["isError"]
+    assert result["structuredContent"]["error"] == "fetch_failed"
+    assert stream.yielded <= len(bomb)  # at most the raw bytes were read
+    assert sum(inflated) == 0  # and none of them were decompressed
+    assert requests[0].headers["accept-encoding"] == "identity"
+
+
+def test_plain_image_url_still_stores_and_asks_for_identity(make_proxy, monkeypatch):
+    _public_dns(monkeypatch)
+    p = make_proxy()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        # stream=, as from a network transport (content= is pre-read and has no raw stream).
+        return httpx.Response(200, stream=httpx.ByteStream(PNG), headers={"content-type": "image/png"})
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(p, "image_client", client)
+            return await p.handle_add_image_tool({"caption": "a picture", "source_url": "https://example.com/a.png"})
+
+    result = asyncio.run(scenario())
+    assert not result["isError"], result
+    blob_id = result["structuredContent"]["blob_id"]
+    assert p.blobs.get(blob_id)[0] == PNG
+    assert requests[0].headers["accept-encoding"] == "identity"
+    # SSRF pinning is unchanged: connect to the validated IP, keep Host and SNI.
+    assert requests[0].url.host == "93.184.216.34"
+    assert requests[0].headers["host"] == "example.com"
+    assert requests[0].extensions["sni_hostname"] == "example.com"

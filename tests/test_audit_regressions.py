@@ -208,7 +208,8 @@ def test_image_fetch_pins_validated_ip_and_preserves_tls_hostname(proxy, monkeyp
     requests = []
     def respond(request):
         requests.append(request)
-        return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+        # stream=, as from a network transport: URL ingest reads the raw stream.
+        return httpx.Response(200, stream=httpx.ByteStream(PNG), headers={"content-type": "image/png"})
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
