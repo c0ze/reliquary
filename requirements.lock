@@ -17,7 +17,7 @@ httpx==0.28.1
 hyperframe==6.1.0
 idna==3.17
 jiter==0.15.0
-mem0ai==2.0.4
+mem0ai==2.0.20
 numpy==2.4.6
 openai==2.40.0
 portalocker==3.2.0

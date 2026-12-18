@@ -253,9 +253,16 @@ def test_actions_are_pinned_to_full_commit_shas():
 # --- Finding 3: Mem0 2.x API contract
 
 
+try:  # update()'s "argument not given" default, which the signature check compares
+    from mem0.memory.main import _UNSET
+except ImportError:
+    _UNSET = object()
+
+
 class StrictMem0V2:
     """Shaped like mem0.Memory 2.x: entity ids only inside `filters`, `top_k`
-    instead of `limit`, get_all defaulting to 20 rows. Records every call."""
+    instead of `limit`, get_all defaulting to 20 rows, update merging the given
+    metadata into the stored one. Records every call."""
 
     def __init__(self):
         self.rows: dict[str, dict] = {}
@@ -287,14 +294,15 @@ class StrictMem0V2:
                 return False
         return True
 
-    def search(self, query, *, top_k=20, filters=None, threshold=0.1, rerank=False, **kwargs):
+    def search(self, query, *, top_k=20, filters=None, threshold=0.1, rerank=False, explain=False,
+               reference_date=None, show_expired=False, **kwargs):
         self.calls.append(("search", (query,), dict(top_k=top_k, filters=filters, threshold=threshold, **kwargs)))
         self._reject("search", kwargs)
         self._require_entity(filters)
         hits = [dict(row, score=0.9) for row in self.rows.values() if self._match(row, filters)]
         return {"results": hits[:top_k]}
 
-    def get_all(self, *, filters=None, top_k=20, **kwargs):
+    def get_all(self, *, filters=None, top_k=20, show_expired=False, **kwargs):
         self.calls.append(("get_all", (), dict(filters=filters, top_k=top_k, **kwargs)))
         self._reject("get_all", kwargs)
         self._require_entity(filters)
@@ -304,8 +312,8 @@ class StrictMem0V2:
         self.calls.append(("get", (memory_id,), {}))
         return self.rows.get(memory_id)
 
-    def add(self, messages, *, user_id=None, agent_id=None, run_id=None, metadata=None, infer=True,
-            memory_type=None, prompt=None):
+    def add(self, messages, *, user_id=None, agent_id=None, run_id=None, metadata=None, timestamp=None,
+            expiration_date=None, infer=True, memory_type=None, prompt=None):
         self.calls.append(("add", (messages,), dict(user_id=user_id, metadata=metadata, infer=infer)))
         self._next += 1
         memory_id = f"v2-{self._next}"
@@ -314,9 +322,10 @@ class StrictMem0V2:
                                 "metadata": dict(metadata or {})}
         return {"results": [{"id": memory_id, "memory": text, "event": "ADD"}]}
 
-    def update(self, memory_id, data, metadata=None):
-        self.calls.append(("update", (memory_id, data, metadata), {}))
-        self.rows[memory_id].update(memory=data, metadata=dict(metadata or {}))
+    def update(self, memory_id, text=None, metadata=None, expiration_date=_UNSET, data=None):
+        self.calls.append(("update", (memory_id, text, metadata), {}))
+        row = self.rows[memory_id]
+        row.update(memory=text, metadata={**row["metadata"], **(metadata or {})})
         return {"message": "Memory updated successfully!"}
 
     def delete(self, memory_id):

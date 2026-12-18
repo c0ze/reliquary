@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
-    "mem0ai==2.0.4",
+    "mem0ai==2.0.20",
     "qdrant-client==1.18.0",
     "httpx==0.28.1",
     "uvicorn==0.48.0",

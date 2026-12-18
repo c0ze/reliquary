@@ -101,6 +101,10 @@ def existing_import_index(memory: Any, *, user_id: str) -> dict[str, dict[str, A
         return {}
     params = inspect.signature(memory.get_all).parameters
     kwargs = {"user_id": user_id} if "user_id" in params else {"filters": {"user_id": user_id}}
+    if "show_expired" in params:
+        # Mem0 2.0.18+ leaves out records whose payload holds a past
+        # `expiration_date`; one missing here would be imported again.
+        kwargs["show_expired"] = True
     # Mem0 2.x defaults to just 20 records and rejects top-level user_id.
     # Its public API has no cursor; grow the prefix until it contains the whole
     # corpus, so incremental imports cannot duplicate records beyond page one.
@@ -137,6 +141,24 @@ def existing_import_index(memory: Any, *, user_id: str) -> dict[str, dict[str, A
         else:
             entry["copies"].append(copy)
     return index
+
+
+def update_memory_record(memory: Any, memory_id: str, text: str, metadata: dict[str, Any] | None) -> None:
+    """``memory.update`` where ``metadata`` is the record's complete metadata.
+
+    Mem0 2.0.18+ merges update metadata into the stored payload (2.0.4
+    replaced it), so a key the caller leaves out would survive. The keys Mem0
+    reports as metadata today and ``metadata`` lacks are removed from the
+    Qdrant payload first: should the update then fail, the record keeps its
+    old text and hash, and a retry still sees it as changed."""
+    store = getattr(memory, "vector_store", None)
+    client = getattr(store, "client", None)
+    if metadata is not None and hasattr(client, "delete_payload"):
+        before = memory.get(memory_id)
+        stale = sorted(set((before or {}).get("metadata") or {}) - set(metadata))
+        if stale:
+            client.delete_payload(collection_name=store.collection_name, keys=stale, points=[memory_id])
+    memory.update(memory_id, text, metadata)
 
 
 def _taxonomy_pairs(domain: Any, topic: Any) -> set[tuple[str, str]]:
@@ -212,7 +234,7 @@ def ingest_records(
                         touched_tax |= _taxonomy_pairs(copy["metadata"].get("domain"),
                                                        copy["metadata"].get("topic"))
                 for copy in changed + migrated:
-                    memory.update(copy["id"], item["text"], metadata)
+                    update_memory_record(memory, copy["id"], item["text"], metadata)
                 summary["updated"] += 1
                 continue
             touched_ids.add(str(item["id"]))

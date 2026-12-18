@@ -14,7 +14,7 @@
 #     uv lock
 #
 # To move a transitive package past an advisory, add -P 'name==version' to both.
-mem0ai==2.0.4
+mem0ai==2.0.20
 qdrant-client==1.18.0
 httpx==0.28.1
 uvicorn==0.48.0

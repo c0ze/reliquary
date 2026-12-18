@@ -551,7 +551,7 @@ Swap models in the Docker stack by editing the `embedder` image/model in
 By default, retrieval is pure dense (cosine) similarity over Qdrant, plus
 reliquary's own `get_all` lexical fallback scan for queries that look like an
 exact identifier (the recall case from #28 — a low-similarity but exact token
-match in a user-write). mem0 2.0.4 can also do **server-side BM25 hybrid**:
+match in a user-write). mem0 2.0.20 can also do **server-side BM25 hybrid**:
 Qdrant scores a sparse BM25 vector alongside the dense one and mem0 uses it to
 re-rank the dense candidate pool.
 
