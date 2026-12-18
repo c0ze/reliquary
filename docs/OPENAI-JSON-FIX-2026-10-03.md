@@ -6,7 +6,7 @@ tests were applied without changes.
 
 ## Reproduction and fix
 
-Both the local endpoint and `https://reliquary.arda.tr/openai/mcp` successfully
+Both the local endpoint and the public `/openai/mcp` endpoint successfully
 initialized and advertised 13 tools, but search/fetch returned human-readable
 text in `content[0].text`. JSON parsing failed even though `structuredContent`
 contained valid retrieval data. Error results had the same mismatch, and the
@@ -57,8 +57,8 @@ publication was performed.
 
 The previous image `reliquary:local-audit-20260906` remains available. To roll
 back application code, restore
-`/home/arda/reliquary-deploy/backups/openai-json-fix-20261003/docker-compose.override.yml.before`
-to `/home/arda/reliquary-deploy/docker-compose.override.yml`, then run
+`backups/openai-json-fix-20261003/docker-compose.override.yml.before`
+to `docker-compose.override.yml` in the deploy directory, then run
 `docker compose up -d --no-deps app` from that deployment directory. Do not
 restore older OAuth state during a code rollback.
 
@@ -73,8 +73,8 @@ restore older OAuth state during a code rollback.
 
 ## Separate client configuration finding
 
-At investigation time, `/home/arda/.codex/config.toml` configured Reliquary,
-while the active `/home/arda/.codex-gmail-personal/config.toml` did not. This chat
+At investigation time, the default Codex profile's `config.toml` configured Reliquary,
+while the active profile's `config.toml` did not. This chat
 therefore had no callable Reliquary tools. Live verification used authenticated
 MCP requests and the official SDK; it does not establish that the desktop
 profile has loaded the connector. The response patch alone does not add a

@@ -55,4 +55,4 @@
 
 - [ ] Version 0.5.3 in `pyproject.toml`, `MCP_SERVER_VERSION`, `uv.lock`; README line on the view; CHANGELOG if present.
 - [ ] Full validation list from `PROJECT.md`; `docker build`; check the image contains `app/ui/search.html`.
-- [ ] Codex review; fix; merge to `main`; push; CI publishes the image; re-pin the digest in `~/reliquary-deploy/docker-compose.yml`; recreate `app` only; smoke `resources/read` and a search over the tunnel.
+- [ ] Codex review; fix; merge to `main`; push; CI publishes the image; re-pin the digest in the deploy directory's `docker-compose.yml`; recreate `app` only; smoke `resources/read` and a search over the tunnel.

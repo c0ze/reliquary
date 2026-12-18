@@ -76,49 +76,30 @@ taxonomy as catalog slugs and keeps corpus dates as `source_updated_at` /
 `source_created_at`, which the recency tiebreaker prefers over Mem0's own
 timestamps; these derived fields are not part of `import_content_hash`.
 
-## Deployment on Arda's machine
+## Deployment
 
-The checkout is `/home/arda/projects/utils/agents/reliquary`. The running stack
-is configured separately in `/home/arda/reliquary-deploy/docker-compose.yml`.
-The app publishes only `127.0.0.1:8787`, behind the Cloudflare tunnel for
-`https://reliquary.arda.tr`. Rebuild and recreate only the app; preserve the
-Qdrant, Ollama, corpus, blob, compiled and OAuth state mounts. The image's
-`appuser` is uid 100 / gid 101 (pinned in the Dockerfile); the data mounts are
-owned by 100:101.
+Host-specific facts (the image that is pinned, the compose file, backups, the
+tunnel and edge rules, rollback steps for the running stack) are not kept in
+this public repository. They are in the README of the deploy directory on the
+host that runs the stack: read it before a deploy, and update it after one.
 
-The tunnel (`~/.cloudflared/config.yml`) forwards every path of the hostname;
-the path allowlist is two Cloudflare custom rules on the `arda.tr` zone (the
-"Default account" in the dashboard, Security > Security rules). "Reliquary:
-allow only public MCP paths, block the rest" answers 403 for every other path
-of `reliquary.arda.tr`. "Reliquary MCP: skip challenges/security for public MCP
-paths" exempts the same paths from the zone's geo challenge (visitors outside
-TR/JP), Browser Integrity Check, Security Level and UA blocking, which
-server-to-server MCP clients cannot pass; the rate limit and managed rules
-still apply. Since 2026-12-19 both list `/claude/`, `/openai/`, `/gemini/`,
-`/oauth/`, `/.well-known/`, `/uploads/`, `/blobs/` and `/healthz`. A new public
-path needs both rules. A push to `main` publishes the image to GHCR and Docker
-Hub (`docker-publish.yml`).
+What holds for any deployment: publish only behind TLS and expose only the
+public paths ([docs/INGRESS.md](docs/INGRESS.md)); a proxy or edge rule that
+challenges browsers must exempt those paths, because server-to-server MCP
+clients cannot pass a challenge. Recreate only the app container on an upgrade
+and preserve the Qdrant, corpus, blob, compiled and state mounts. The image's
+`appuser` is uid 100 / gid 101 (pinned in the Dockerfile); the data mounts must
+be owned by 100:101. A push to `main` or a `v*` tag publishes the image to
+GHCR and Docker Hub (`docker-publish.yml`).
 
-Since 2026-12-19 the stack runs the published 0.6.0 image
-(`ghcr.io/c0ze/reliquary:0.6.0`, tag `v0.6.0`, `main` 75dea52: the December
-audit fixes, the Gemini endpoint and mem0ai 2.0.20), pinned by digest in that
-compose file; the compose file before it is `docker-compose.yml.pre-0.6.0`, and
-the state directory before the first 0.6.0 start is in
-`/home/arda/reliquary-deploy/backups/pre-0.6.0-20261219/`. 0.6.0 adds one field
-to stored refresh tokens (`rotating`), which 0.5.3 ignores, and writes the same
-Qdrant payloads as before, so rolling back is re-pinning 0.5.3's digest
-(`sha256:d658c45bfcf7b1dfae4e3d2e9f396db97213cfc93b7621cf9aaa4e2166124a30`) and
-recreating `app`; a Gemini grant then rotates again and is revoked at its
-second refresh. 0.5.3 (`main` d0c4c14, the MCP Apps search view) ran from
-2026-12-01 and 0.5.2 (`main` 6d88523) from 2026-11-11, both as published images
-pinned by digest. The token stores are migrated to hashed keys. Pre-0.5.2 state, blobs,
-compiled pages and a Qdrant snapshot are in
-`/home/arda/reliquary-deploy/backups/pre-0.5.2-20261111/`.
+0.6.0 adds one field to stored refresh tokens (`rotating`), which 0.5.3
+ignores, and writes the same Qdrant payloads as before, so 0.6.0 rolls back to
+0.5.3 without touching state; a grant issued to Google's redirect hosts then
+rotates again and is revoked at its second refresh.
 
 Token-store compatibility boundary: 0.5.2 rewrites `oauth_tokens.json` and
 `oauth_refresh_tokens.json` in the state directory once, keying them by
-`sha256:<hex>` of each token instead of the token. Older images (0.5.1,
-`reliquary:local-audit-20260906`, `reliquary:openai-json-fix-20261003`) read
+`sha256:<hex>` of each token instead of the token. Images older than 0.5.2 read
 those keys as plaintext tokens: they reject every client's real token and would
 accept the stored hash strings as bearers. Before the first 0.5.2 start, copy
 both files aside. After it has started once, roll back only to an image that

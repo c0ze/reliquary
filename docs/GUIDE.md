@@ -770,7 +770,7 @@ can *opt into* light project-awareness — soft, never enforced.
 **Supplying context.** Pass a `context` object in a search call, or set headers:
 
 ```json
-{ "query": "...", "context": { "client": "codex", "git_root": "/home/arda/projects/reliquary", "repo": "c0ze/reliquary" } }
+{ "query": "...", "context": { "client": "codex", "git_root": "/home/user/projects/reliquary", "repo": "c0ze/reliquary" } }
 ```
 
 | Header | Purpose |

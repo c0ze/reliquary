@@ -55,7 +55,7 @@ def test_args_context_yields_repo_slug():
 
 
 def test_git_root_basename_slug():
-    ctx = resolve_context({"context": {"git_root": "/home/arda/projects/utils/"}}, {})
+    ctx = resolve_context({"context": {"git_root": "/home/user/projects/utils/"}}, {})
     assert ctx is not None and ctx.repo_slug == "utils"
 
 
