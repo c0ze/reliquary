@@ -83,13 +83,28 @@ Qdrant, Ollama, corpus, blob, compiled and OAuth state mounts. The image's
 `appuser` is uid 100 / gid 101 (pinned in the Dockerfile); the data mounts are
 owned by 100:101.
 
-Since 2026-12-01 the stack runs the published 0.5.3 image
-(`ghcr.io/c0ze/reliquary:sha-d0c4c14`, built from `main` d0c4c14: the MCP Apps
-search view), pinned by digest in that compose file; the compose file before it
-is `docker-compose.yml.pre-0.5.3` there. 0.5.3 changes no stored state, so
-rolling back is re-pinning 0.5.2's digest and recreating `app`. 0.5.2 (main
-6d88523) ran from 2026-11-11; the local-image override is retired. The token
-stores there are already migrated to hashed keys. Pre-0.5.2 state, blobs,
+The tunnel (`~/.cloudflared/config.yml`) forwards every path of the hostname;
+the path allowlist is a Cloudflare WAF rule in the dashboard, which answers 403
+for anything else. On 2026-12-19 it let through `/claude/*`, `/openai/*`,
+`/uploads/*`, `/oauth/*`, `/.well-known/*` and `/healthz`, and blocked
+`/gemini/*` and `/blobs/*`: the Gemini endpoint and signed image links are
+reachable from outside only once the rule allows them. A push to `main`
+publishes the image to GHCR and Docker Hub (`docker-publish.yml`).
+
+Since 2026-12-19 the stack runs 0.6.0 (`main` 8c67d14: the December audit
+fixes and the Gemini endpoint) as a locally built image,
+`reliquary:local-0.6.0-8c67d14`, because `main` was not pushed when it was
+deployed; once it is pushed, re-pin the compose file to the published digest of
+that commit's `sha-` tag. The compose file before it is
+`docker-compose.yml.pre-0.6.0`, and the state directory before the first 0.6.0
+start is in `/home/arda/reliquary-deploy/backups/pre-0.6.0-20261219/`. 0.6.0
+adds one field to stored refresh tokens (`rotating`); 0.5.3 ignores it, so
+rolling back is re-pinning 0.5.3's digest
+(`sha256:d658c45bfcf7b1dfae4e3d2e9f396db97213cfc93b7621cf9aaa4e2166124a30`) and
+recreating `app`, after which a Gemini grant rotates again and is revoked at
+its second refresh. 0.5.3 (`main` d0c4c14, the MCP Apps search view) ran from
+2026-12-01 and 0.5.2 (`main` 6d88523) from 2026-11-11, both as published images
+pinned by digest. The token stores are migrated to hashed keys. Pre-0.5.2 state, blobs,
 compiled pages and a Qdrant snapshot are in
 `/home/arda/reliquary-deploy/backups/pre-0.5.2-20261111/`.
 
